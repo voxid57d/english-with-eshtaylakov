@@ -1,50 +1,65 @@
-import { channelIndex, closureOn, entryKey, platformSeries, previousDate, type MarketingCentre, type MarketingClosure, type MarketingEntry } from "./marketingMetrics";
+import { carriedSeries, channelIndex, closureOn, dateRangeDays, previousDate, type MarketingCentre, type MarketingClosure, type MarketingEntry } from "./marketingMetrics";
 
-export type AudienceSeries = ReturnType<typeof platformSeries>;
+/** Lines for the insight charts. `fresh` is false on days whose value comes from an earlier count (no dot is drawn there). */
+export type AudienceSeries = (MarketingCentre & { points: { date: string; value: number | null; fresh?: boolean }[] })[];
 
-// Every row uses the same endpoints; missing dates are never replaced by nearby observations.
-// Dates on different sides of a channel closure are never compared.
+/**
+ * Growth between two dates under the shared rule: each end uses the latest count on or before it (same channel).
+ * With no count by `start`, growth begins at the first count after it. `from` and `to` name the days those counts
+ * were entered, so a chart can say when an end came from an earlier day. Never compares across a channel closure.
+ */
 export function comparisonGrowth(centres: MarketingCentre[], entries: MarketingEntry[], platformId: string, start: string, end: string, closures: MarketingClosure[] = []) {
-   return platformSeries(centres, entries, platformId, [start, end]).map((centre) => {
-      const [first, last] = centre.points;
-      const sameChannel = channelIndex(closures, centre.id, platformId, start) === channelIndex(closures, centre.id, platformId, end);
-      const change = start < end && sameChannel && first.value !== null && last.value !== null ? last.value - first.value : null;
-      return { ...centre, change, percent: change !== null && first.value !== null && first.value > 0 ? change / first.value * 100 : null };
+   const series = start < end ? carriedSeries(centres, entries, platformId, [start, end], closures, end) : [];
+   return centres.map((centre, index) => {
+      const none = { id: centre.id, name: centre.name, color: centre.color, change: null, percent: null, from: null, to: null, closed: false };
+      if (!series.length) return none;
+      const [first, last] = series[index].points;
+      if (last.value === null) return { ...none, closed: last.closed };
+      let from = first.value !== null && first.channel === last.channel ? { value: first.value, date: first.countedOn! } : null;
+      if (!from) {
+         const next = entries.filter((entry) => entry.centre_id === centre.id && entry.platform_id === platformId && entry.entry_date > start && entry.entry_date <= end
+            && channelIndex(closures, centre.id, platformId, entry.entry_date) === last.channel).sort((a, b) => a.entry_date.localeCompare(b.entry_date))[0];
+         if (next) from = { value: next.subscribers, date: next.entry_date };
+      }
+      // One count (or none new since the start) can't show growth.
+      if (!from || from.date >= last.countedOn!) return none;
+      const change = last.value - from.value;
+      return { ...none, change, percent: from.value > 0 ? change / from.value * 100 : null, from: from.date, to: last.countedOn };
    });
 }
 
+/** Each day's count minus the count seven days earlier, both under the shared rule and on the same channel. */
 export function momentumSeries(centres: MarketingCentre[], entries: MarketingEntry[], platformId: string, days: string[], closures: MarketingClosure[] = []): AudienceSeries {
-   const counts = new Map(entries.map((entry) => [entryKey(entry.centre_id, entry.platform_id, entry.entry_date), entry.subscribers]));
-   return platformSeries(centres, entries, platformId, days).map((centre) => ({ ...centre, points: centre.points.map((point) => {
-      const weekAgo = previousDate(point.date, 7);
-      const baseline = channelIndex(closures, centre.id, platformId, weekAgo) === channelIndex(closures, centre.id, platformId, point.date) ? counts.get(entryKey(centre.id, platformId, weekAgo)) : undefined;
-      return { date: point.date, value: point.value !== null && baseline !== undefined ? point.value - baseline : null };
+   if (!days.length) return centres.map((centre) => ({ ...centre, points: [] }));
+   const carried = carriedSeries(centres, entries, platformId, dateRangeDays(previousDate(days[0], 7), days[days.length - 1]), closures);
+   return carried.map(({ points, ...centre }) => ({ ...centre, points: days.map((date, index) => {
+      const [before, now] = [points[index], points[index + 7]];
+      return { date, value: now.value !== null && before.value !== null && now.channel === before.channel ? now.value - before.value : null, fresh: now.countedOn === date };
    }) }));
 }
 
 export function audienceShareSeries(centres: MarketingCentre[], entries: MarketingEntry[], platformId: string, days: string[], closures: MarketingClosure[] = []): AudienceSeries {
+   const series = carriedSeries(centres, entries, platformId, days, closures);
    // A closed channel has no audience, so it counts as zero instead of blocking every centre's share.
-   const series = platformSeries(centres, entries, platformId, days).map((centre) => ({ ...centre, points: centre.points.map((point) => point.value === null && closureOn(closures, centre.id, platformId, point.date) ? { ...point, value: 0 } : point) }));
-   const totals = days.map((_, index) => {
-      if (series.some((centre) => centre.points[index].value === null)) return null;
-      return series.reduce((sum, centre) => sum + centre.points[index].value!, 0);
-   });
-   return series.map((centre) => ({ ...centre, points: centre.points.map((point, index) => ({
-      date: point.date, value: point.value !== null && totals[index] !== null && totals[index]! > 0 ? point.value / totals[index]! * 100 : null,
+   const totals = days.map((_, index) => series.some((centre) => centre.points[index].value === null && !centre.points[index].closed) ? null
+      : series.reduce((sum, centre) => sum + (centre.points[index].value ?? 0), 0));
+   return series.map(({ points, ...centre }) => ({ ...centre, points: points.map((point, index) => ({
+      date: point.date, value: totals[index] !== null && totals[index]! > 0 ? (point.value ?? 0) / totals[index]! * 100 : null, fresh: point.countedOn === point.date,
    })) }));
 }
 
-export function competitorGapSeries(centres: MarketingCentre[], entries: MarketingEntry[], platformId: string, days: string[], focusId: string, competitorId: string): AudienceSeries {
-   const series = platformSeries(centres, entries, platformId, days);
+export function competitorGapSeries(centres: MarketingCentre[], entries: MarketingEntry[], platformId: string, days: string[], focusId: string, competitorId: string, closures: MarketingClosure[] = []): AudienceSeries {
+   const series = carriedSeries(centres, entries, platformId, days, closures);
    const focus = series.find((centre) => centre.id === focusId);
    const competitor = series.find((centre) => centre.id === competitorId);
    if (!focus || !competitor || focusId === competitorId) return [];
-   return [{ ...focus, name: `${focus.name} minus ${competitor.name}`, points: focus.points.map((point, index) => ({
-      date: point.date, value: point.value !== null && competitor.points[index].value !== null ? point.value - competitor.points[index].value! : null,
-   })) }];
+   return [{ id: focus.id, color: focus.color, name: `${focus.name} minus ${competitor.name}`, points: focus.points.map((point, index) => {
+      const other = competitor.points[index];
+      return { date: point.date, value: point.value !== null && other.value !== null ? point.value - other.value : null, fresh: point.countedOn === point.date || other.countedOn === point.date };
+   }) }];
 }
 
-export type TotalAudienceSeries = { id: string; name: string; color: string; points: { date: string; value: number | null; platforms: number }[] }[];
+export type TotalAudienceSeries = { id: string; name: string; color: string; points: { date: string; value: number | null; platforms: number; fresh: boolean }[] }[];
 
 /**
  * Total audience per centre per day: the sum of every platform's latest count on or before that day.
@@ -52,26 +67,31 @@ export type TotalAudienceSeries = { id: string; name: string; color: string; poi
  * Platforms with no count yet are left out (`platforms` says how many were counted).
  * A closed channel stops counting on its closing day and a reopened platform only counts its new channel.
  * `likeForLike` keeps only each centre's platforms that stayed open through the whole of `days`.
- * Days after the last recorded date are empty, so the line never runs into the future.
+ * Days after the latest day any of these centres was counted are empty, so the line never runs into the future;
+ * `fresh` is false when the centre had no count at all that day.
  */
 export function totalAudienceSeries(centres: MarketingCentre[], platformIds: string[], entries: MarketingEntry[], days: string[], closures: MarketingClosure[] = [], likeForLike = false): TotalAudienceSeries {
    const end = days[days.length - 1];
    const relevant = entries.filter((entry) => entry.entry_date <= end).sort((a, b) => a.entry_date.localeCompare(b.entry_date));
+   const ids = new Set(centres.map((centre) => centre.id));
+   const platformSet = new Set(platformIds);
+   const lastRecorded = relevant.filter((entry) => ids.has(entry.centre_id) && platformSet.has(entry.platform_id)).at(-1)?.entry_date ?? "";
    return centres.map((centre) => {
       const allowed = new Set(likeForLike ? platformIds.filter((id) => !closureOn(closures, centre.id, id, days[0]) && channelIndex(closures, centre.id, id, days[0]) === channelIndex(closures, centre.id, id, end)) : platformIds);
       const own = relevant.filter((entry) => entry.centre_id === centre.id && allowed.has(entry.platform_id));
-      const lastRecorded = own.at(-1)?.entry_date ?? "";
       const latest = new Map<string, { count: number; channel: number }>();
       let index = 0;
       return { ...centre, points: days.map((date) => {
+         let fresh = false;
          while (index < own.length && own[index].entry_date <= date) {
             const entry = own[index++];
+            if (entry.entry_date === date) fresh = true;
             latest.set(entry.platform_id, { count: entry.subscribers, channel: channelIndex(closures, centre.id, entry.platform_id, entry.entry_date) });
          }
          // A count from a channel that has since closed (or been replaced) no longer counts.
          for (const [platformId, count] of latest) if (count.channel !== channelIndex(closures, centre.id, platformId, date)) latest.delete(platformId);
-         if (!latest.size || date > lastRecorded) return { date, value: null, platforms: 0 };
-         return { date, value: [...latest.values()].reduce((sum, item) => sum + item.count, 0), platforms: latest.size };
+         if (!latest.size || date > lastRecorded) return { date, value: null, platforms: 0, fresh: false };
+         return { date, value: [...latest.values()].reduce((sum, item) => sum + item.count, 0), platforms: latest.size, fresh };
       }) };
    });
 }
@@ -137,7 +157,7 @@ export type Ranking = {
  * Each centre's position (1 = biggest audience) over time, from daily totals.
  * Periods up to `dailyLimit` days rank every day; longer ones rank at the end of each week (Sunday, or the period's last day).
  * Equal audiences share a position. Centres without a total yet aren't ranked.
- * A centre not counted on the latest days keeps its last total up to the latest day any centre was counted (`carried`),
+ * A centre not counted on a day keeps its last total up to the latest day any centre was counted (`carried`),
  * so whoever was counted first that day doesn't jump ahead.
  */
 export function rankingOverTime(source: TotalAudienceSeries, dailyLimit = 45): Ranking {
@@ -145,7 +165,7 @@ export function rankingOverTime(source: TotalAudienceSeries, dailyLimit = 45): R
    const totals = source.map((centre) => {
       let previous: number | null = null;
       return { ...centre, points: centre.points.map((point, index) => {
-         if (point.value !== null) { previous = point.value; return { ...point, carried: false }; }
+         if (point.value !== null) { previous = point.value; return { ...point, carried: point.fresh === false }; }
          return index <= lastCounted && previous !== null ? { ...point, value: previous, carried: true } : { ...point, carried: false };
       }) };
    });

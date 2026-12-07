@@ -3,7 +3,9 @@
 import { cloneElement, useId, useState, type ReactElement, type SVGProps, type PointerEvent } from "react";
 import styles from "./marketing.module.css";
 
-type Series = { id: string; name: string; color: string; points: { date: string; value: number | null }[] }[];
+// `countedOn`: the day a carried value was counted, shown when it's earlier than the hovered day.
+type Series = { id: string; name: string; color: string; points: { date: string; value: number | null; countedOn?: string | null }[] }[];
+const shortDate = (date: string) => new Date(`${date}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 
 export default function LineChartInteraction({ children, series, days, left, right = 1030, top = 165, bottom = 425, width = 1100, height, label, unit, percent = false, signed = false }: {
    children: ReactElement<SVGProps<SVGSVGElement>>; series: Series; days: string[];
@@ -17,7 +19,7 @@ export default function LineChartInteraction({ children, series, days, left, rig
    const recordedDates = new Set(series.flatMap((centre) => centre.points.filter((point) => point.value !== null).map((point) => point.date)));
    const firstRecorded = days.find((date) => recordedDates.has(date)) || days[0];
    const tooltipRows = active ? series.map((centre) => ({
-      ...centre, value: centre.points.find((point) => point.date === activeDate)?.value ?? null,
+      ...centre, ...(() => { const point = centre.points.find((item) => item.date === activeDate); return { value: point?.value ?? null, countedOn: point?.countedOn ?? null }; })(),
    })).sort((a, b) => a.value === null ? (b.value === null ? 0 : 1) : b.value === null ? -1 : b.value - a.value) : [];
 
    function inspect(event: PointerEvent<HTMLDivElement>) {
@@ -56,8 +58,8 @@ export default function LineChartInteraction({ children, series, days, left, rig
                <strong>{new Date(`${activeDate}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}</strong>
                <span className={styles.lineTooltipUnit}>{unit}</span>
                <ul>{tooltipRows.map((centre) => {
-                  const { value } = centre;
-                  return <li key={centre.id}><i style={{ background: centre.color }} /><span>{centre.name}</span><b>{value === null ? "No data" : `${signed && value > 0 ? "+" : ""}${value.toLocaleString("en-US", { maximumFractionDigits: 2 })}${percent ? "%" : ""}`}</b></li>;
+                  const { value, countedOn } = centre;
+                  return <li key={centre.id}><i style={{ background: centre.color }} /><span>{centre.name}</span><b>{value === null ? "No data" : `${signed && value > 0 ? "+" : ""}${value.toLocaleString("en-US", { maximumFractionDigits: 2 })}${percent ? "%" : ""}`}{value !== null && countedOn && countedOn !== activeDate && <small className={styles.lineTooltipEarlier} title={`Counted ${countedOn}`}> ({shortDate(countedOn)})</small>}</b></li>;
                })}</ul>
             </div> : <p className={styles.lineDetailsHint}>Hover over the graph, tap a date, or use the arrow keys to see the ranked values here.</p>}
          </div>

@@ -101,6 +101,42 @@ export function platformSeries(centres: MarketingCentre[], entries: MarketingEnt
    return centres.map((centre) => ({ ...centre, points: days.map((date) => ({ date, value: values.get(entryKey(centre.id, platformId, date)) ?? null })) }));
 }
 
+export type CarriedPoint = { date: string; value: number | null; countedOn: string | null; channel: number; closed: boolean };
+
+/**
+ * The one counting rule every chart shares: a count stands until the next count of the same channel.
+ * Each day takes the centre's latest count on or before it; `countedOn` is the day that count was entered.
+ * Days before the first count, closed days, days after a channel was replaced (until the new one is counted),
+ * and days after `until` are empty. `until` defaults to the latest day any of these centres was counted
+ * on this platform, so lines never run on into days nobody has counted yet.
+ */
+export function carriedSeries<T extends MarketingCentre>(centres: T[], entries: MarketingEntry[], platformId: string, days: string[], closures: MarketingClosure[] = [], until?: string): (T & { points: CarriedPoint[] })[] {
+   const last = days[days.length - 1] ?? "";
+   const ids = new Set(centres.map((centre) => centre.id));
+   const own = entries.filter((entry) => entry.platform_id === platformId && ids.has(entry.centre_id) && entry.entry_date <= last).sort((a, b) => a.entry_date.localeCompare(b.entry_date));
+   const stop = until ?? own.at(-1)?.entry_date ?? "";
+   return centres.map((centre) => {
+      const counts = own.filter((entry) => entry.centre_id === centre.id);
+      let index = 0;
+      let latest: { value: number; date: string; channel: number } | null = null;
+      return { ...centre, points: days.map((date) => {
+         while (index < counts.length && counts[index].entry_date <= date) {
+            const entry = counts[index++];
+            latest = { value: entry.subscribers, date: entry.entry_date, channel: closures.length ? channelIndex(closures, centre.id, platformId, entry.entry_date) : 0 };
+         }
+         const channel = closures.length ? channelIndex(closures, centre.id, platformId, date) : 0;
+         const closed = closures.length ? !!closureOn(closures, centre.id, platformId, date) : false;
+         const usable = latest !== null && latest.channel === channel && !closed && date <= stop;
+         return { date, value: usable ? latest!.value : null, countedOn: usable ? latest!.date : null, channel, closed };
+      }) };
+   });
+}
+
+/** One centre's count on `date` under the shared rule: its latest same-channel count on or before that day. */
+export function countOn(entries: MarketingEntry[], centreId: string, platformId: string, date: string, closures: MarketingClosure[] = []) {
+   return carriedSeries([{ id: centreId, name: "", color: "" }], entries, platformId, [date], closures, date)[0].points[0];
+}
+
 export function growthBetween(points: { date: string; value: number | null }[]) {
    const recorded = points.filter((point): point is { date: string; value: number } => point.value !== null);
    if (recorded.length < 2) return null;
@@ -177,25 +213,26 @@ export function overlappingClosure(closures: MarketingClosure[], candidate: Omit
       && (!closure.reopened_on || candidate.closed_on < closure.reopened_on) && (!candidate.reopened_on || closure.closed_on < candidate.reopened_on));
 }
 
+/**
+ * Each centre's total audience on `date`: the sum of every platform's latest count on or before it (the shared rule),
+ * so it matches the total audience line on that day. `earlier` lists platforms whose count came from an earlier day;
+ * `uncounted` lists open platforms never counted by then, which make the total partial.
+ */
 export function dailyAudienceTotals(centres: MarketingCentre[], platforms: MarketingPlatform[], entries: MarketingEntry[], date: string, closures: MarketingClosure[] = []) {
-   const platformIds = new Set(platforms.map((platform) => platform.id));
-   const observations = new Map<string, Map<string, number>>();
-   for (const entry of entries) {
-      if (entry.entry_date !== date || !platformIds.has(entry.platform_id)) continue;
-      const centre = observations.get(entry.centre_id) || new Map<string, number>();
-      centre.set(entry.platform_id, entry.subscribers);
-      observations.set(entry.centre_id, centre);
-   }
-   return centres.map((centre) => {
-      const values = observations.get(centre.id);
+   const counts = platforms.map((platform) => ({ platform, rows: carriedSeries(centres, entries, platform.id, [date], closures, date) }));
+   return centres.map((centre, index) => {
+      const points = counts.map(({ platform, rows }) => ({ platform, point: rows[index].points[0] }));
+      const counted = points.filter(({ point }) => point.value !== null);
       // A closed channel has nothing to record, so it doesn't make the total partial.
-      const closedPlatforms = closures.length ? platforms.filter((platform) => closureOn(closures, centre.id, platform.id, date)).length : 0;
+      const closedPlatforms = points.filter(({ point }) => point.closed).length;
       return {
          ...centre,
-         value: values?.size ? [...values.values()].reduce((sum, count) => sum + count, 0) : null,
-         recordedPlatforms: values?.size || 0,
-         totalPlatforms: platformIds.size - closedPlatforms,
+         value: counted.length ? counted.reduce((sum, { point }) => sum + point.value!, 0) : null,
+         recordedPlatforms: counted.length,
+         totalPlatforms: platforms.length - closedPlatforms,
          closedPlatforms,
+         earlier: counted.filter(({ point }) => point.countedOn !== date).map(({ platform, point }) => ({ name: platform.name, countedOn: point.countedOn! })),
+         uncounted: points.filter(({ point }) => point.value === null && !point.closed).map(({ platform }) => platform.name),
       };
    });
 }

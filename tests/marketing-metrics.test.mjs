@@ -72,7 +72,10 @@ test("insight ranges cross months, leap days, and years without shifting calenda
    for (const [start, end] of [["2026-02-30", "2026-03-02"], ["2026-10-04", "2026-09-01"], ["", "2026-10-04"]]) assert.throws(() => metrics.dateRangeDays(start, end));
    const growth = insights.comparisonGrowth([{ id: centre_id }], [change(100, "2026-08-01"), change(150, "2026-10-04")], platform_id, "2026-08-01", "2026-10-04");
    assert.equal(growth[0].percent, 50);
-   assert.equal(insights.comparisonGrowth([{ id: centre_id }], [change(100, "2026-08-02"), change(150, "2026-10-04")], platform_id, "2026-08-01", "2026-10-04")[0].change, null);
+   // No count by the start: growth begins at the first count after it, and says so.
+   const late = insights.comparisonGrowth([{ id: centre_id }], [change(100, "2026-08-02"), change(150, "2026-10-04")], platform_id, "2026-08-01", "2026-10-04")[0];
+   assert.equal(late.change, 50);
+   assert.equal(late.from, "2026-08-02");
 });
 
 test("calendar coverage respects selected centres and platform and includes explicit zero", () => {
@@ -162,7 +165,7 @@ test("audience trends bridge internal missing days and keep dots on recorded val
    const path = html.match(/<path d="([^"]+)"/)[1].trim();
    assert.match(path, /^M400,425\s+L820,165$/);
    assert.equal((html.match(/<circle[^>]*r="4"/g) || []).length, 2);
-   assert.match(html, /Lines connect recorded counts/);
+   assert.match(html, /Dots mark counts; a count stands until the next one/);
    const disconnected = renderToStaticMarkup(React.createElement(AudienceChart, props));
    assert.match(disconnected, /<path d="\s*M400,425\s+M820,165\s*"/);
 });
@@ -323,7 +326,7 @@ test("daily changes use the previous calendar day, including leap and year bound
    assert.equal(delta([change(10, "2026-09-01"), { ...change(1, "2026-08-31"), platform_id: "other" }]), null);
 });
 
-test("daily change exports display signed increases, decreases, zero, and missing pairs", () => {
+test("daily change compares with each centre's previous count and names the day it compares with", () => {
    const Chart = load("components/marketing/MarketingChart.tsx", {
       react: React, "react/jsx-runtime": jsxRuntime,
       "@/lib/marketingMetrics": metrics, "./LineChartInteraction": { default: LineInteraction }, "@/lib/chartExport": chartExport, "./marketing.module.css": { default: {} },
@@ -337,19 +340,24 @@ test("daily change exports display signed increases, decreases, zero, and missin
       days: monthDays("2026-09"), date: "2026-09-01", monthLabel: "September 2026" };
    const html = renderToStaticMarkup(React.createElement(Chart, props));
    assert.match(html, /Daily audience change/);
-   assert.match(html, /2026-09-01 vs 2026-08-31/);
+   assert.match(html, /2026-09-01 · since each centre&#x27;s previous count/);
    assert.match(html, />\+25<\/text>/);
    assert.match(html, />-10<\/text>/);
    assert.match(html, />0<\/text>/);
-   assert.match(html, />No data<\/text>/);
+   // A centre that skipped a day compares with its last count, and the chart says which day that was.
+   assert.match(html, />\+50<\/text>/);
+   assert.match(html, /vs Sun Aug 30 · 2 days earlier/);
+   const skipped = renderToStaticMarkup(React.createElement(Chart, { ...props, entries: entries.filter((entry) => entry.centre_id !== "up" || entry.entry_date !== "2026-09-01") }));
+   assert.match(skipped, />Not counted<\/text>/);
+   assert.match(skipped, /Not counted on Sep 1 · last counted Aug 31/);
    assert.ok(html.includes(`<image href="${logo}"`));
    assert.doesNotMatch(html, /NaN|Infinity/);
    const empty = renderToStaticMarkup(React.createElement(Chart, { ...props, entries: entries.filter((entry) => entry.entry_date === "2026-09-01") }));
    assert.doesNotMatch(empty, /<svg/);
-   assert.match(empty, /Record counts on both 2026-08-31 and 2026-09-01/);
+   assert.match(empty, /Record a count on 2026-09-01 and an earlier one/);
 });
 
-test("daily total audience sums platforms for the exact date and preserves missing versus zero", () => {
+test("daily total audience sums each platform's latest count and preserves missing versus zero", () => {
    const centres = ["complete", "partial", "zero", "missing"].map((id) => ({ id, name: id, color: "#10b981" }));
    const platforms = ["telegram", "instagram"].map((id) => ({ id, name: id }));
    const entry = (centre_id, platform_id, subscribers, entry_date = "2026-09-15") => ({ centre_id, platform_id, subscribers, entry_date });
@@ -383,7 +391,7 @@ test("total audience chart includes all-platform totals and coverage in its expo
    assert.match(html, /Total daily audience/);
    assert.match(html, /All platforms · 2026-09-14/);
    assert.match(html, /IELTS ZONE: 300/);
-   assert.match(html, /2 \/ 3 platforms recorded · Partial total/);
+   assert.match(html, /YouTube not counted yet · Partial total/);
    assert.match(html, /audiences may overlap/);
    assert.doesNotMatch(html, /<image|NaN|Infinity/);
 });
@@ -562,7 +570,7 @@ test("centre checkboxes exclude centres from every chart and export while allowi
    assert.doesNotMatch(empty, /<svg|Export JPG/);
 });
 
-test("insight growth compares exact shared endpoints and leaves zero baselines undefined", () => {
+test("insight growth uses the latest counts on or before shared dates and leaves zero baselines undefined", () => {
    const centres = [{ id: centre_id }, { id: "missing" }, { id: "zero" }];
    const rows = insights.comparisonGrowth(centres, [change(100), change(125, "2026-09-21"),
       { ...change(50, "2026-09-15"), centre_id: "missing" }, { ...change(75, "2026-09-21"), centre_id: "missing" },
@@ -570,18 +578,22 @@ test("insight growth compares exact shared endpoints and leaves zero baselines u
       { ...change(999), platform_id: "other" }], platform_id, "2026-09-14", "2026-09-21");
    assert.equal(rows[0].percent, 25);
    assert.equal(rows[0].change, 25);
-   assert.equal(rows[1].change, null);
+   // Not counted on the start date: starts from its first count after it.
+   assert.equal(rows[1].change, 25);
+   assert.equal(rows[1].from, "2026-09-15");
    assert.equal(rows[2].change, 40);
    assert.equal(rows[2].percent, null);
    assert.equal(insights.comparisonGrowth(centres, [change(100)], platform_id, "2026-09-14", "2026-09-14")[0].change, null);
 });
 
-test("momentum uses exact seven-day endpoints, supports losses, and crosses calendar boundaries", () => {
+test("momentum compares with the latest count seven days earlier, supports losses, and crosses calendar boundaries", () => {
    assert.equal(metrics.previousDate("2024-03-01", 7), "2024-02-23");
    assert.equal(metrics.previousDate("2026-01-01", 7), "2025-12-25");
    const series = insights.momentumSeries([{ id: centre_id }], [change(100, "2026-08-31"), change(90, "2026-09-07"), change(130, "2026-09-08")], platform_id, ["2026-09-07", "2026-09-08"]);
    assert.equal(series[0].points[0].value, -10);
-   assert.equal(series[0].points[1].value, null);
+   // Sep 8 compares with Sep 1, whose latest count is Aug 31's.
+   assert.equal(series[0].points[1].value, 30);
+   assert.equal(series[0].points.map((point) => point.fresh).join(), "true,true");
    const zero = insights.momentumSeries([{ id: centre_id }], [change(0), change(0, "2026-09-21")], platform_id, ["2026-09-21"]);
    assert.equal(zero[0].points[0].value, 0);
 });
@@ -660,7 +672,7 @@ test("insight date controls accept other months and range charts preserve sheet 
    assert.match(html, /\+50%/);
    assert.match(html, /26-08-01/);
    const cleared = renderToStaticMarkup(RangeInsights({ ...props, entries: [] }));
-   assert.match(cleared, /Both dates required|Choose two different dates/);
+   assert.match(cleared, /Record at least two counts/);
    assert.doesNotMatch(cleared, /\+25%/);
    loadedKey = "old-range";
    const pending = renderToStaticMarkup(RangeInsights(props));
@@ -668,26 +680,29 @@ test("insight date controls accept other months and range charts preserve sheet 
    assert.doesNotMatch(pending, /role="img"/);
 });
 
-test("audience shares use a complete fixed cohort and never turn missing or all-zero totals into shares", () => {
+test("audience shares use each centre's latest count and never turn missing or all-zero totals into shares", () => {
    const centres = [{ id: centre_id }, { id: "second" }];
    const entries = [change(100), { ...change(300), centre_id: "second" }, change(200, "2026-09-15"),
       change(0, "2026-09-16"), { ...change(0, "2026-09-16"), centre_id: "second" }];
    const shares = insights.audienceShareSeries(centres, entries, platform_id, ["2026-09-14", "2026-09-15", "2026-09-16"]);
    assert.equal(shares[0].points[0].value, 25);
    assert.equal(shares[1].points[0].value, 75);
-   for (const series of shares) {
-      assert.equal(series.points[1].value, null);
-      assert.equal(series.points[2].value, null);
-   }
+   // Sep 15: the second centre keeps its Sep 14 count.
+   assert.equal(shares[0].points[1].value, 40);
+   assert.equal(shares[1].points[1].value, 60);
+   assert.equal(shares[1].points[1].fresh, false);
+   for (const series of shares) assert.equal(series.points[2].value, null);
+   const before = insights.audienceShareSeries(centres, [change(100, "2026-09-15"), { ...change(300, "2026-09-16"), centre_id: "second" }], platform_id, ["2026-09-15"]);
+   assert.equal(before[0].points[0].value, null);
    assert.equal(insights.audienceShareSeries(centres.slice(0, 1), entries, platform_id, ["2026-09-15"])[0].points[0].value, 100);
 });
 
-test("competitor gap preserves direction, requires both counts, and excludes unselected centres", () => {
+test("competitor gap preserves direction, uses each centre's latest count, and excludes unselected centres", () => {
    const centres = [{ id: centre_id, name: "Focus" }, { id: "second", name: "Competitor" }];
    const entries = [change(100), { ...change(150), centre_id: "second" }, change(175, "2026-09-15")];
    const gap = insights.competitorGapSeries(centres, entries, platform_id, ["2026-09-14", "2026-09-15"], centre_id, "second");
    assert.equal(gap[0].points[0].value, -50);
-   assert.equal(gap[0].points[1].value, null);
+   assert.equal(gap[0].points[1].value, 25);
    assert.equal(insights.competitorGapSeries(centres, entries, platform_id, ["2026-09-14"], "second", centre_id)[0].points[0].value, 50);
    assert.equal(insights.competitorGapSeries(centres.slice(0, 1), entries, platform_id, ["2026-09-14"], centre_id, "second").length, 0);
    assert.equal(insights.competitorGapSeries(centres, entries, platform_id, ["2026-09-14"], centre_id, centre_id).length, 0);
@@ -759,7 +774,7 @@ test("opt-in daily change lookback skips unrecorded days and names the compared 
    const html = renderToStaticMarkup(React.createElement(AudienceChart, { kind: "change", centres, entries, platformId: "stats", platformName: "UZS",
       days: metrics.monthDays("2026-11"), date: "2026-11-09", monthLabel: "November 2026", lookback: { change: 7, baseline: 14 } }));
    assert.match(html, /\+30/);
-   assert.match(html, /vs Sat 11-07 · 2 days earlier/);
+   assert.match(html, /vs Sat Nov 7 · 2 days earlier/);
 });
 
 test("opt-in growth baseline starts from the last figure before the period", () => {
@@ -778,7 +793,7 @@ test("opt-in dashed gaps bridge unrecorded days instead of breaking the line", (
    assert.doesNotMatch(broken, /stroke-dasharray="5 6"/);
 });
 
-test("total audience adds every platform's latest count, carries skipped days, and stops after the last count", () => {
+test("total audience adds every platform's latest count, carries skipped days, and stops after the latest counted day", () => {
    const other = "other-platform";
    const entries = [
       change(100, "2026-09-02"), { ...change(40, "2026-09-04"), platform_id: other }, change(110, "2026-09-05"),
@@ -791,7 +806,9 @@ test("total audience adds every platform's latest count, carries skipped days, a
    // An earlier count before the period still counts as the starting figure.
    const later = insights.totalAudienceSeries([{ id: centre_id, name: "A", color: "#10b981" }], [platform_id, other], entries, metrics.dateRangeDays("2026-09-03", "2026-09-05"));
    assert.equal(later[0].points.map((point) => point.value).join(), "100,140,150");
-   assert.equal(series[1].points.map((point) => point.value ?? "").join(), ",,5,,,,");
+   // B keeps its count up to the latest day anyone was counted (Sep 5), then stops.
+   assert.equal(series[1].points.map((point) => point.value ?? "").join(), ",,5,5,5,,");
+   assert.equal(series[1].points.map((point) => point.fresh).join(), "false,false,true,false,false,false,false");
    assert.ok(series[2].points.every((point) => point.value === null));
 });
 
@@ -850,7 +867,7 @@ test("closed channels drop out of totals, don't make them partial, and a new cha
    assert.equal(series[0].points.map((point) => point.value).join(), "100,150,150,150,100,110,110,110,114");
    // Like for like leaves out YouTube, which wasn't open the whole period.
    const like = insights.totalAudienceSeries(centres, [platform_id, youtube], entries, days, closures, true);
-   assert.equal(like[0].points.map((point) => point.value ?? "").join(), "100,100,100,100,100,110,,,"); // Its line stops after Telegram's last count.
+   assert.equal(like[0].points.map((point) => point.value ?? "").join(), "100,100,100,100,100,110,110,110,110");
    // A period inside the new channel's life keeps it.
    const later = insights.totalAudienceSeries(centres, [platform_id, youtube], entries, ["2026-09-09"], closures, true);
    assert.equal(later[0].points[0].value, 114);
@@ -865,7 +882,10 @@ test("changes, growth and comparisons never cross a closure", () => {
    assert.equal(metrics.dailyChanges(centres, entries, platform_id, "2026-09-10", 7, closures)[0].value, 15);
    const points = metrics.withChannels(metrics.platformSeries(centres, entries, platform_id, monthDays("2026-09")), closures, platform_id)[0].points;
    assert.equal(metrics.growthBetween(metrics.currentChannel(points)).change, 15);
-   assert.equal(insights.comparisonGrowth(centres, entries, platform_id, "2026-09-03", "2026-09-10", closures)[0].change, null);
+   // Across a closure, growth only covers the new channel, from its first count.
+   const across = insights.comparisonGrowth(centres, entries, platform_id, "2026-09-03", "2026-09-10", closures)[0];
+   assert.equal(across.change, 15);
+   assert.equal(across.from, "2026-09-08");
    assert.equal(insights.comparisonGrowth(centres, entries, platform_id, "2026-09-08", "2026-09-10", closures)[0].change, 15);
    assert.equal(insights.momentumSeries(centres, entries, platform_id, ["2026-09-10"], [closure("2026-09-04", "2026-09-06")])[0].points[0].value, null);
    const share = insights.audienceShareSeries([...centres, { id: "b", name: "B", color: "#6366f1" }], [...entries, { ...change(30, "2026-09-06"), centre_id: "b" }], platform_id, ["2026-09-06"], closures);
@@ -889,7 +909,7 @@ test("charts break lines at closures, mark them, and label closed days", () => {
    assert.match(growth, /\+15</);
    const total = renderToStaticMarkup(React.createElement(AudienceChart, { ...props, kind: "total", platformId: "", platforms: [{ id: platform_id, name: "Telegram" }, { id: youtube, name: "YouTube" }],
       entries: [{ ...change(7, "2026-09-06"), platform_id: youtube }] }));
-   assert.match(total, /1 \/ 1 platforms recorded · 1 closed/);
+   assert.match(total, />1 closed</);
    assert.doesNotMatch(total, /· Partial total/);
 });
 
@@ -1125,4 +1145,64 @@ test("platform mix chart stacks shares, uses brand colours, and notes closed or 
    assert.match(html, /Biggest shift: <tspan fill="#29a9eb" font-weight="600">Telegram<\/tspan> −35.0 pts/);
    assert.match(html, /Odnoklassniki, Threads not counted at start/);
    assert.doesNotMatch(html, /NaN|Infinity/);
+});
+
+test("one counting rule: a count stands until the next one, on the same channel, up to the latest counted day", () => {
+   const centres = [{ id: centre_id, name: "A", color: "#10b981" }, { id: "second", name: "B", color: "#6366f1" }];
+   const entries = [change(100, "2026-09-01"), change(120, "2026-09-04"), { ...change(50, "2026-09-02"), centre_id: "second" }, { ...change(999, "2026-09-03"), platform_id: "other" }];
+   const series = metrics.carriedSeries(centres, entries, platform_id, metrics.dateRangeDays("2026-08-31", "2026-09-06"));
+   assert.equal(series[0].points.map((point) => point.value ?? "").join(), ",100,100,100,120,,");
+   assert.equal(series[0].points.map((point) => point.countedOn ?? "").join(), ",2026-09-01,2026-09-01,2026-09-01,2026-09-04,,");
+   // B is carried up to Sep 4, the latest day anyone was counted on this platform; never into later days.
+   assert.equal(series[1].points.map((point) => point.value ?? "").join(), ",,50,50,50,,");
+   // A closed channel's count never carries into the closure or the new channel.
+   const closures = [closure("2026-09-03", "2026-09-05")];
+   const closed = metrics.carriedSeries(centres.slice(0, 1), [...entries, change(7, "2026-09-06")], platform_id, metrics.dateRangeDays("2026-09-01", "2026-09-06"), closures);
+   assert.equal(closed[0].points.map((point) => point.value ?? "").join(), "100,100,,,,7");
+   assert.equal(closed[0].points.map((point) => point.closed).join(), "false,false,true,true,false,false");
+   const single = metrics.countOn(entries, "second", platform_id, "2026-09-30");
+   assert.equal(single.value, 50);
+   assert.equal(single.countedOn, "2026-09-02");
+});
+
+test("the daily total, total audience line, snapshot and ranking agree on every day", () => {
+   const centres = [{ id: centre_id, name: "A", color: "#10b981" }, { id: "second", name: "B", color: "#6366f1" }];
+   const platforms = [{ id: platform_id, name: "Telegram" }, { id: youtube, name: "YouTube" }, { id: "never", name: "TikTok" }];
+   const entries = [change(100, "2026-09-01"), { ...change(40, "2026-09-02"), platform_id: youtube }, change(130, "2026-09-05"),
+      { ...change(500, "2026-09-03"), centre_id: "second" }, { ...change(20, "2026-09-05"), centre_id: "second", platform_id: youtube }];
+   const days = metrics.dateRangeDays("2026-09-01", "2026-09-05");
+   const line = insights.totalAudienceSeries(centres, platforms.map((platform) => platform.id), entries, days);
+   for (const [index, date] of days.entries()) {
+      const totals = metrics.dailyAudienceTotals(centres, platforms, entries, date);
+      assert.deepEqual(totals.map((row) => row.value), line.map((centre) => centre.points[index].value), date);
+   }
+   const sep4 = metrics.dailyAudienceTotals(centres, platforms, entries, "2026-09-04");
+   assert.equal(sep4[0].value, 140);
+   assert.equal(JSON.stringify(sep4[0].earlier), JSON.stringify([{ name: "Telegram", countedOn: "2026-09-01" }, { name: "YouTube", countedOn: "2026-09-02" }]));
+   assert.equal(sep4[0].uncounted.join(), "TikTok");
+   assert.equal(sep4[1].value, 500);
+   const ranking = insights.rankingOverTime(line);
+   assert.equal(ranking.series[1].values.at(-1), 520);
+   assert.equal(ranking.series[0].carried.join(), "false,false,true,true,false");
+   const html = renderToStaticMarkup(React.createElement(AudienceChart, { kind: "total", centres, entries, platforms, platformId: "", platformName: "All platforms",
+      days: monthDays("2026-09"), date: "2026-09-04", monthLabel: "September 2026" }));
+   assert.match(html, /Telegram from Sep 1 · YouTube from Sep 2 · TikTok not counted yet · Partial total/);
+   const snapshot = renderToStaticMarkup(React.createElement(AudienceChart, { kind: "daily", centres, entries, platformId: platform_id, platformName: "Telegram",
+      days: monthDays("2026-09"), date: "2026-09-04", monthLabel: "September 2026" }));
+   assert.match(snapshot, /A: 100/);
+   assert.match(snapshot, /Last counted Tue Sep 1/);
+   const first = renderToStaticMarkup(React.createElement(AudienceChart, { kind: "change", centres, entries: [...entries, change(110, "2026-09-03")], platformId: platform_id, platformName: "Telegram",
+      days: monthDays("2026-09"), date: "2026-09-03", monthLabel: "September 2026" }));
+   assert.match(first, />\+10<\/text>/);
+   assert.match(first, /vs Tue Sep 1 · 2 days earlier/);
+   assert.match(first, />First count<\/text>/);
+   assert.match(first, /No earlier count to compare with/);
+});
+
+test("growth comparisons say Closed for a channel closed on the end date", () => {
+   const centres = [{ id: centre_id, name: "A", color: "#10b981" }];
+   const row = insights.comparisonGrowth(centres, [change(100, "2026-09-01"), change(120, "2026-09-03")], platform_id, "2026-09-01", "2026-09-10", [closure("2026-09-05")])[0];
+   assert.equal(row.change, null);
+   assert.equal(row.closed, true);
+   assert.equal(insights.comparisonGrowth(centres, [change(100, "2026-09-01")], platform_id, "2026-09-01", "2026-09-10")[0].closed, false);
 });

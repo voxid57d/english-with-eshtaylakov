@@ -90,7 +90,7 @@ export function InsightLines({ title, subtitle, toolbar, footer, filename, empty
    return <InsightChart {...{ title, subtitle, toolbar, footer, filename, emptyMessage, height }} hasData={values.length > 0} interaction={{ series, days, left: 190, unit: axisLabel, percent, signed: !percent }}>
       {[0, 1, 2, 3, 4].map((tick) => {
          const value = min + (max - min) * tick / 4;
-         return <g key={tick}><line x1="190" x2="1030" y1={y(value)} y2={y(value)} stroke="#263247" strokeDasharray="4 6" /><text x="174" y={y(value) + 5} textAnchor="end" fill="#94a3b8" fontSize="13">{value.toLocaleString("en-US", { maximumFractionDigits: 4 })}{percent ? "%" : ""}</text></g>;
+         return <g key={tick}><line x1="190" x2="1030" y1={y(value)} y2={y(value)} stroke="#263247" strokeDasharray="4 6" /><text x="174" y={y(value) + 5} textAnchor="end" fill="#94a3b8" fontSize="13">{value.toLocaleString("en-US", { maximumFractionDigits: max - min >= 8 ? 0 : max - min >= 0.8 ? 1 : 3 })}{percent ? "%" : ""}</text></g>;
       })}
       {min <= 0 && max >= 0 && <line x1="190" x2="1030" y1={y(0)} y2={y(0)} stroke="#64748b" />}
       <text x="190" y="137" fill="#94a3b8" fontSize="12">{axisLabel}</text>
@@ -106,7 +106,7 @@ export function InsightLines({ title, subtitle, toolbar, footer, filename, empty
          const legendY = 492 + Math.floor(centreIndex / 3) * 60;
          return <g key={centre.id}>
             <path d={path} fill="none" stroke={centre.color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-            {centre.points.map((point, index) => point.value !== null && <circle key={point.date} cx={x(index)} cy={y(point.value)} r="4" fill={centre.color} stroke="#0b1220" strokeWidth="1.5"><title>{`${centre.name} · ${point.date}: ${valueLabel(point.value)}`}</title></circle>)}
+            {centre.points.map((point, index) => point.value !== null && point.fresh !== false && <circle key={point.date} cx={x(index)} cy={y(point.value)} r="4" fill={centre.color} stroke="#0b1220" strokeWidth="1.5"><title>{`${centre.name} · ${point.date}: ${valueLabel(point.value)}`}</title></circle>)}
             <circle cx={legendX} cy={legendY - 4} r="5" fill={centre.color} />
             <text x={legendX + 14} y={legendY} fill="#cbd5e1" fontSize="13"><title>{centre.name}</title>{labelLines(centre.name, 34).map((line, index) => <tspan key={index} x={legendX + 14} dy={index ? 16 : 0}>{line}</tspan>)}</text>
          </g>;

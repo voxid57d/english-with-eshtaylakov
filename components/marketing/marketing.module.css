@@ -128,6 +128,7 @@
 .lineTooltip li i { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; }
 .lineTooltip li span { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
 .lineTooltip li b { white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums; }
+.lineTooltipEarlier { color: #94a3b8; font-weight: 400; }
 .chartEmpty { padding: 50px 30px; text-align: center; }
 .chartEmpty h3 { color: #f1f5f9; font-size: 21px; }
 .chartEmpty p { color: #94a3b8; font-size: 13px; margin: 12px 0; }

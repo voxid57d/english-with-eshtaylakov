@@ -234,7 +234,7 @@ export default function MarketingMetrics() {
                      const next = new Set(previous);
                      if (checked) next.delete(id); else next.add(id);
                      return next;
-                  })} /><p className={styles.chartHint}>The monthly audience growth chart uses each centre’s first and last recorded dates. Growth rate and the platform heatmap use the shared comparison dates. Missing counts stay unrecorded in every chart. JPG exports are rendered at 2× resolution.</p></div>}
+                  })} /><p className={styles.chartHint}>Every chart counts the same way: a count stands until the next count of the same channel, so a skipped day uses the latest earlier count (charts say when a value comes from an earlier day). Missing counts are never filled with zero, and a closed channel is never compared with its replacement. JPG exports are rendered at 2× resolution.</p></div>}
             </section>}
       </>}
    </div>;

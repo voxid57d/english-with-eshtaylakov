@@ -11,6 +11,9 @@ import MarketingChart from "./MarketingChart";
 import styles from "./marketing.module.css";
 
 const noClosures: MarketingClosure[] = [];
+const shortDate = (date: string) => new Date(`${date}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+/** "Nov 29 → Dec 7" when a growth end came from an earlier count than the chosen dates, otherwise empty. */
+const countedRange = (row: { from: string | null; to: string | null }, start: string, end: string) => row.from && row.to && (row.from !== start || row.to !== end) ? `${shortDate(row.from)} → ${shortDate(row.to)}` : "";
 
 export default function MarketingInsights({ centres, platforms, entries, platform, days, monthLabel, closures = noClosures }: {
    centres: MarketingCentre[]; platforms: MarketingPlatform[]; entries: MarketingEntry[];
@@ -72,7 +75,7 @@ export default function MarketingInsights({ centres, platforms, entries, platfor
    const heatmap = useMemo(() => platforms.map((item) => ({ ...item, rows: comparisonGrowth(centres, insightEntries, item.id, start, end, closures) })), [centres, insightEntries, platforms, start, end, closures]);
    const momentum = useMemo(() => momentumSeries(centres, insightEntries, platform.id, trendDays, closures), [centres, insightEntries, platform.id, trendDays, closures]);
    const shares = useMemo(() => audienceShareSeries(centres, insightEntries, platform.id, trendDays, closures), [centres, insightEntries, platform.id, trendDays, closures]);
-   const gap = competitorGapSeries(centres, insightEntries, platform.id, trendDays, focusId, competitorId);
+   const gap = competitorGapSeries(centres, insightEntries, platform.id, trendDays, focusId, competitorId, closures);
    const values = growth.flatMap((row) => row.percent === null ? [] : [row.percent]);
    const min = Math.min(0, ...values);
    const max = Math.max(0, ...values);
@@ -85,7 +88,7 @@ export default function MarketingInsights({ centres, platforms, entries, platfor
 
    return <>
       <div className={styles.chartFilters}>
-         <div><h2>Growth and competitive insights</h2><p>Choose dates across months. Growth rate and the heatmap compare these exact dates. Trend charts cover {periodLabel}.</p></div>
+         <div><h2>Growth and competitive insights</h2><p>Choose dates across months. Growth rate and the heatmap compare these dates, using each centre’s latest count on or before them. Trend charts cover {periodLabel}.</p></div>
          <div className={styles.filters}>
             <MarketingDatePicker label="Comparison start" min="1900-01-01" max={end} value={start} start={start} end={end} entries={entries} loadedMonth={month} centreIds={centres.map((centre) => centre.id)} platformId={platform.id} platformName={platform.name} onChange={(date) => setRange({ month, start: date, end })} />
             <MarketingDatePicker label="Comparison end" min={start} max="2199-12-31" value={end} start={start} end={end} entries={entries} loadedMonth={month} centreIds={centres.map((centre) => centre.id)} platformId={platform.id} platformName={platform.name} onChange={(date) => setRange({ month, start, end: date })} />
@@ -95,8 +98,8 @@ export default function MarketingInsights({ centres, platforms, entries, platfor
       <MarketingChart kind="trend" centres={centres} entries={insightEntries} closures={closures} platformId={platform.id} platformName={platform.name} platformLogo={platform.logo_data_url}
          days={audienceDays} date={end} monthLabel={`${start} → ${end}`} period="range" fitTrend connectGaps />
       <InsightChart title="Growth rate comparison" subtitle={`${platform.name} · ${start} → ${end}`} toolbar="06 / GROWTH RATE" filename={filename("growth-rate", `${start}-to-${end}`)}
-         footer="Same dates for every centre. Growth % = net change / starting count × 100. A zero starting count has no growth %."
-         hasData={growth.some((row) => row.change !== null)} height={235 + centres.length * 80} emptyMessage={`Choose two different dates with recorded counts at both endpoints (${start} and ${end}).`}>
+         footer="Same dates for every centre, each using its latest count on or before them. Growth % = net change / starting count × 100."
+         hasData={growth.some((row) => row.change !== null)} height={235 + centres.length * 80} emptyMessage={`Record at least two counts by ${end} (one on or before ${start}, or after it) to compare growth.`}>
          <text x="310" y="134" fill="#94a3b8" fontSize="12">AUDIENCE GROWTH (%)</text>
          <line x1={bx(0)} x2={bx(0)} y1="150" y2={150 + centres.length * 80} stroke="#64748b" />
          {growth.map((row, index) => <g key={row.id}>
@@ -104,17 +107,17 @@ export default function MarketingInsights({ centres, platforms, entries, platfor
             <rect x="310" y={159 + index * 80} width="525" height="27" rx="6" fill="#131e30" />
             {row.percent !== null && row.percent !== 0 && <rect x={Math.min(bx(0), bx(row.percent))} y={159 + index * 80} width={Math.abs(bx(row.percent) - bx(0))} height="27" rx="5" fill={row.color}><title>{`${row.name}: ${signed(row.percent)}%`}</title></rect>}
             {row.percent === 0 && <line x1={bx(0)} x2={bx(0)} y1={159 + index * 80} y2={186 + index * 80} stroke={row.color} strokeWidth="3" />}
-            <text x="1048" y={178 + index * 80} textAnchor="end" fill={row.percent === null ? "#94a3b8" : "#f8fafc"} fontSize="17" fontWeight="600">{row.percent === null ? row.change === null ? "No data" : "N/A (starts at 0)" : `${signed(row.percent)}%`}</text>
-            <text x="310" y={208 + index * 80} fill="#94a3b8" fontSize="12">{row.change === null ? "Both dates required" : `${signed(row.change)} net subscribers`}</text>
+            <text x="1048" y={178 + index * 80} textAnchor="end" fill={row.percent === null ? "#94a3b8" : "#f8fafc"} fontSize="17" fontWeight="600">{row.percent === null ? row.change === null ? row.closed ? "Closed" : "No data" : "N/A (starts at 0)" : `${signed(row.percent)}%`}</text>
+            <text x="310" y={208 + index * 80} fill="#94a3b8" fontSize="12">{row.change === null ? row.closed ? `Channel closed on ${shortDate(end)}` : "Needs two counts by the end date" : `${signed(row.change)} net subscribers${countedRange(row, start, end) ? ` · counts ${countedRange(row, start, end)}` : ""}`}</text>
          </g>)}
       </InsightChart>
       <InsightLines title="Growth momentum" subtitle={subtitle} toolbar="07 / SEVEN-DAY MOMENTUM" filename={filename("momentum")} series={momentum} days={trendDays} axisLabel="NET SUBSCRIBERS OVER THE PREVIOUS 7 DAYS"
-         footer="Each point = count on that date minus count exactly 7 days earlier. Both endpoints required; gaps mean missing counts."
-         emptyMessage="Record counts on two dates exactly seven days apart to see growth momentum." />
+         footer="Each point = that day's latest count minus the latest count 7 days earlier. Dots mark days with a new count."
+         emptyMessage="Record counts at least seven days apart to see growth momentum." />
       <InsightChart title="Centre × platform growth" subtitle={`All platforms · ${start} → ${end}`} toolbar="08 / PLATFORM HEATMAP" filename={`marketing-platform-heatmap-${start}-to-${end}.jpg`}
-         footer="Color intensity shows growth %. Green = gain, pink = loss, slate = zero or unavailable. Net changes use the same dates in every cell."
+         footer="Color intensity shows growth %. Green = gain, pink = loss, slate = zero or unavailable. Each cell uses the latest counts on or before the two dates."
          width={heatWidth} height={265 + centres.length * 90} hasData={heatmap.some((item) => item.rows.some((row) => row.change !== null))}
-         emptyMessage={`Record counts for a centre and platform on both ${start} and ${end} to compare platform growth.`}>
+         emptyMessage={`Record at least two counts for a centre and platform by ${end} to compare platform growth.`}>
          {heatmap.map((item, index) => <text key={item.id} x={270 + index * columnWidth + columnWidth / 2} y="142" fill="#cbd5e1" fontSize="14" textAnchor="middle"><title>{item.name}</title>{labelLines(item.name, Math.floor(columnWidth / 8)).map((line, lineIndex) => <tspan key={lineIndex} x={270 + index * columnWidth + columnWidth / 2} dy={lineIndex ? 17 : 0}>{line}</tspan>)}</text>)}
          {centres.map((centre, rowIndex) => <g key={centre.id}>
             <circle cx="52" cy={212 + rowIndex * 90} r="4" fill={centre.color} />
@@ -126,17 +129,17 @@ export default function MarketingInsights({ centres, platforms, entries, platfor
                const color = row.percent !== null && row.percent !== 0 ? row.percent > 0 ? "#34d399" : "#fb7185" : "#334155";
                const opacity = row.percent === null || row.percent === 0 ? 0.35 : 0.16 + Math.abs(row.percent) / heatScale * 0.5;
                return <g key={item.id}>
-                  <title>{`${centre.name} · ${item.name}: ${row.change === null ? "No data on one or both dates" : `${row.percent === null ? "Growth % unavailable (starts at zero)" : `${signed(row.percent)}%`}; ${signed(row.change)} net subscribers`}`}</title>
+                  <title>{`${centre.name} · ${item.name}: ${row.change === null ? row.closed ? "Channel closed on the end date" : "Needs two counts by the end date" : `${row.percent === null ? "Growth % unavailable (starts at zero)" : `${signed(row.percent)}%`}; ${signed(row.change)} net subscribers, counts ${shortDate(row.from!)} → ${shortDate(row.to!)}`}`}</title>
                   <rect x={cellX} y={cellY} width={columnWidth - 12} height="74" rx="9" fill={color} fillOpacity={opacity} stroke={color} strokeOpacity="0.4" />
-                  <text x={cellX + (columnWidth - 12) / 2} y={cellY + 30} textAnchor="middle" fill="#f8fafc" fontSize="18" fontWeight="600">{row.percent === null ? row.change === null ? "No data" : "N/A" : `${signed(row.percent)}%`}</text>
-                  <text x={cellX + (columnWidth - 12) / 2} y={cellY + 53} textAnchor="middle" fill="#cbd5e1" fontSize="12">{row.change === null ? "Both dates required" : `${signed(row.change)} net${row.percent === null ? " · starts at 0" : ""}`}</text>
+                  <text x={cellX + (columnWidth - 12) / 2} y={cellY + 30} textAnchor="middle" fill="#f8fafc" fontSize="18" fontWeight="600">{row.percent === null ? row.change === null ? row.closed ? "Closed" : "No data" : "N/A" : `${signed(row.percent)}%`}</text>
+                  <text x={cellX + (columnWidth - 12) / 2} y={cellY + 53} textAnchor="middle" fill="#cbd5e1" fontSize="12">{row.change === null ? row.closed ? `Closed on ${shortDate(end)}` : "Needs two counts" : `${signed(row.change)} net${row.percent === null ? " · starts at 0" : ""}${countedRange(row, start, end) ? ` · ${countedRange(row, start, end)}` : ""}`}</text>
                </g>;
             })}
          </g>)}
       </InsightChart>
       <InsightLines title="Share of tracked audience" subtitle={subtitle} toolbar="09 / AUDIENCE SHARE" filename={filename("audience-share")} series={shares} days={trendDays} axisLabel="SHARE OF SELECTED CENTRES’ SUBSCRIBER COUNTS (%)" percent
-         footer="Selected centres only, on this platform; not market share or unique people. A day requires every selected count and a positive total."
-         emptyMessage="Audience share needs counts for every selected centre on the same date, with a combined total above zero." />
+         footer="Selected centres only, on this platform; not market share or unique people. Uses each centre's latest count; dots mark new counts."
+         emptyMessage="Audience share needs at least one count for every selected centre, with a combined total above zero." />
       <div className={styles.chartFilters}>
          <div><h2>Are you catching up?</h2><p>Positive means the focus centre is ahead; negative means it is behind.</p></div>
          <div className={styles.filters}>
@@ -145,8 +148,8 @@ export default function MarketingInsights({ centres, platforms, entries, platfor
          </div>
       </div>
       <InsightLines title="Gap to competitor" subtitle={subtitle} toolbar="10 / COMPETITOR GAP" filename={filename(`gap-${focus?.id || "none"}-${competitor?.id || "none"}`)} series={gap} days={trendDays} axisLabel="FOCUS CENTRE MINUS COMPARISON CENTRE (SUBSCRIBERS)"
-         footer="Above zero = focus centre ahead; below zero = behind. Only dates with counts for both centres are plotted."
-         emptyMessage={competitor ? "Record both selected centres on the same date to see the audience gap." : "Select at least two learning centres above to compare their audiences."} />
+         footer="Above zero = focus centre ahead; below zero = behind. Uses each centre's latest count; dots mark new counts."
+         emptyMessage={competitor ? "Record counts for both selected centres to see the audience gap." : "Select at least two learning centres above to compare their audiences."} />
       </>}
    </>;
 }

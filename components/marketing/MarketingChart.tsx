@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState, type ReactElement, type SVGProps } from "react";
-import { closureOn, currentChannel, dailyAudienceTotals, dailyChanges, dateRangeDays, growthBetween, growthWithBaseline, platformSeries, previousDate, trendBounds, withChannels, type MarketingCentre, type MarketingClosure, type MarketingEntry, type MarketingPlatform } from "@/lib/marketingMetrics";
+import { carriedSeries, currentChannel, dailyAudienceTotals, dailyChanges, dateRangeDays, growthBetween, growthWithBaseline, platformSeries, previousDate, trendBounds, withChannels, type MarketingCentre, type MarketingClosure, type MarketingEntry, type MarketingPlatform } from "@/lib/marketingMetrics";
 import { downloadSvgAsJpg } from "@/lib/chartExport";
 import LineChartInteraction from "./LineChartInteraction";
 import styles from "./marketing.module.css";
@@ -17,6 +17,17 @@ const shortDate = (date: string) => new Date(`${date}T12:00:00Z`).toLocaleDateSt
 export type ChartMarker = { date: string; label: string; color: string };
 const weekday = (date: string) => new Date(`${date}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
 const wrap = (text: string, length: number) => text.match(new RegExp(`.{1,${length}}`, "g")) || [text];
+
+/** Which platforms make up a total: those counted on an earlier day, never counted (partial), or closed. */
+function coverageText(coverage: { recordedPlatforms: number; closedPlatforms: number; earlier: { name: string; countedOn: string }[]; uncounted: string[] }, date: string) {
+   const parts = [
+      ...coverage.earlier.map((item) => `${item.name} from ${shortDate(item.countedOn)}`),
+      ...coverage.uncounted.length ? [`${coverage.uncounted.join(", ")} not counted yet`] : [],
+      ...coverage.closedPlatforms ? [`${coverage.closedPlatforms} closed`] : [],
+      ...coverage.uncounted.length && coverage.recordedPlatforms ? ["Partial total"] : [],
+   ];
+   return parts.length ? parts.join(" · ") : `All ${coverage.recordedPlatforms} platforms counted ${shortDate(date)}`;
+}
 
 // Statistics uses the same chart drawing and JPG exporter with its own labels.
 export type ChartPresentation = {
@@ -46,25 +57,31 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
    const [error, setError] = useState("");
    const series = useMemo(() => withChannels(platformSeries(centres, entries, platformId, days), closures, platformId), [centres, entries, platformId, days, closures]);
    const isDaily = kind === "daily" || kind === "total" || kind === "change";
-   const changeLookback = lookback?.change ?? 1;
+   // A day's change compares with the centre's previous count, however many days back it was.
+   const changeLookback = lookback?.change ?? 62;
    const changes = useMemo(() => new Map(dailyChanges(centres, entries, platformId, date, changeLookback, closures).map((centre) => [centre.id, centre])), [centres, entries, platformId, date, changeLookback, closures]);
    const periodStart = days[0];
-   const baselineLength = lookback?.baseline ?? 0;
+   // Growth starts from the last count before the period, so a missed first day doesn't shorten it.
+   const baselineLength = lookback?.baseline ?? 7;
    const baselineSeries = useMemo(() => periodStart && baselineLength > 0
       ? new Map(withChannels(platformSeries(centres, entries, platformId, dateRangeDays(previousDate(periodStart, baselineLength), previousDate(periodStart))), closures, platformId).map((centre) => [centre.id, centre.points]))
       : null, [centres, entries, platformId, periodStart, baselineLength, closures]);
+   // The shared rule: each centre's latest count on or before the selected day (`countedOn` says when it was entered).
+   const snapshot = useMemo(() => new Map(carriedSeries(centres, entries, platformId, [date], closures, date).map((centre) => [centre.id, centre.points[0]])), [centres, entries, platformId, date, closures]);
+   const carried = useMemo(() => kind === "trend" ? carriedSeries(centres, entries, platformId, days, closures) : [], [kind, centres, entries, platformId, days, closures]);
    const totals = useMemo(() => new Map(dailyAudienceTotals(centres, platforms, entries, date, closures).map((centre) => [centre.id, centre])), [centres, platforms, entries, date, closures]);
    const chartPlatform = kind === "total" ? "All platforms" : platformName;
    const title = presentation?.title ?? (kind === "total" ? "Total daily audience" : kind === "daily" ? "Daily audience comparison" : kind === "change" ? "Daily audience change" : kind === "trend" ? "Audience over time" : "Monthly audience growth");
-   const subtitle = presentation?.subtitle ?? `${chartPlatform} · ${isDaily ? date : monthLabel}${kind === "change" ? ` vs ${previousDate(date)}` : ""}`;
+   const subtitle = presentation?.subtitle ?? `${chartPlatform} · ${isDaily ? date : monthLabel}${kind === "change" ? " · since each centre's previous count" : ""}`;
    const rows = series.map((centre) => {
       const baselinePoints = baselineSeries?.get(centre.id);
       // Growth only follows the channel with the latest count, never across a closure.
       const rawGrowth = baselinePoints ? growthWithBaseline(currentChannel([...baselinePoints, ...centre.points]), days[0]) : growthBetween(currentChannel(centre.points));
       const firstValue = rawGrowth ? [...(baselinePoints ?? []), ...centre.points].find((point) => point.date === rawGrowth.start)?.value : undefined;
       const growth = rawGrowth && presentation ? { ...rawGrowth, change: Number(rawGrowth.change.toFixed(2)), percent: firstValue !== undefined && firstValue !== null && firstValue > 0 ? rawGrowth.percent : null } : rawGrowth;
-      const closed = (kind === "daily" || kind === "change") && !!closureOn(closures, centre.id, platformId, date);
-      return { ...centre, growth, closed, since: changes.get(centre.id)?.since ?? null, coverage: totals.get(centre.id), value: kind === "change" ? changes.get(centre.id)?.value ?? null : kind === "total" ? totals.get(centre.id)?.value ?? null : kind === "growth" ? growth?.change ?? null : centre.points.find((point) => point.date === date)?.value ?? null };
+      const latest = snapshot.get(centre.id);
+      const closed = (kind === "daily" || kind === "change") && !!latest?.closed;
+      return { ...centre, growth, closed, countedOn: latest?.countedOn ?? null, since: changes.get(centre.id)?.since ?? null, coverage: totals.get(centre.id), value: kind === "change" ? changes.get(centre.id)?.value ?? null : kind === "total" ? totals.get(centre.id)?.value ?? null : kind === "growth" ? growth?.change ?? null : latest?.value ?? null };
    }).sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
    const hasData = kind === "trend" ? series.some((centre) => centre.points.some((point) => point.value !== null)) : rows.some((row) => row.value !== null || row.closed);
    const width = 1100;
@@ -102,11 +119,11 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
       finally { setExporting(false); }
    }
 
-   const wrapPlot = (plot: ReactElement<SVGProps<SVGSVGElement>>) => kind === "trend" ? <LineChartInteraction series={series} days={days} left={trendLeft} height={height} label={title} unit={presentation?.axisLabel ?? "Subscribers"}>{plot}</LineChartInteraction> : plot;
+   const wrapPlot = (plot: ReactElement<SVGProps<SVGSVGElement>>) => kind === "trend" ? <LineChartInteraction series={carried} days={days} left={trendLeft} height={height} label={title} unit={presentation?.axisLabel ?? "Subscribers"}>{plot}</LineChartInteraction> : plot;
 
    return <article className={styles.chartCard}>
       <div className={styles.chartToolbar}><span>{presentation?.toolbar ?? (kind === "total" ? "01 / TOTAL DAILY AUDIENCE" : kind === "daily" ? "02 / DAILY SNAPSHOT" : kind === "change" ? "03 / DAILY CHANGE" : kind === "trend" ? period === "range" ? "DATE RANGE / AUDIENCE OVER TIME" : "04 / MONTHLY TREND" : "05 / GROWTH LEADERBOARD")}</span><button disabled={!hasData || exporting} onClick={() => void exportJpg()}>{exporting ? "Exporting…" : "↓ Export JPG"}</button></div>
-      {!hasData ? <div className={styles.chartEmpty}><h3>{title}</h3><p>{presentation?.emptyMessage ?? (kind === "change" ? `Record counts on both ${previousDate(date)} and ${date} for a centre to see its daily change.` : kind === "growth" ? "Record at least two dates for a centre to measure growth." : `Add subscriber counts for ${chartPlatform}${isDaily ? ` on ${date}` : period === "range" ? ` between ${days[0]} and ${days.at(-1)}` : " this month"}.`)}</p></div> :
+      {!hasData ? <div className={styles.chartEmpty}><h3>{title}</h3><p>{presentation?.emptyMessage ?? (kind === "change" ? `Record a count on ${date} and an earlier one for a centre to see its change.` : kind === "growth" ? "Record at least two dates for a centre to measure growth." : `Add subscriber counts for ${chartPlatform}${isDaily ? ` on ${date}` : period === "range" ? ` between ${days[0]} and ${days.at(-1)}` : " this month"}.`)}</p></div> :
          <div className={styles.chartScroll}>{wrapPlot(<svg ref={svg} xmlns="http://www.w3.org/2000/svg" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${title}, ${subtitle}`} style={{ width: "100%", height: "auto", minWidth: 600, display: "block", fontFamily: "Arial, Helvetica, sans-serif" }}>
             <title>{`${title} — ${subtitle}`}</title>
             <rect width={width} height={height} rx="18" fill="#0b1220" />
@@ -148,14 +165,16 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
                   <text x="52" y={150 + index * 80} fill="#e2e8f0" fontSize="14">{wrap(row.name, 26).map((line, lineIndex) => <tspan key={lineIndex} x="52" dy={lineIndex ? 16 : 0}>{line}</tspan>)}</text>
                   <rect x="285" y={134 + index * 80} width="610" height="27" rx="6" fill="#131e30" />
                   {row.value !== null && <rect x={Math.min(bx(0), bx(row.value))} y={134 + index * 80} width={Math.max(2, Math.abs(bx(row.value) - bx(0)))} height="27" rx="5" fill={row.color}><title>{`${row.name}: ${format(row.value)}`}</title></rect>}
-                  <text x="1048" y={153 + index * 80} textAnchor="end" fill={row.value === null ? "#64748b" : "#f8fafc"} fontSize="17" fontWeight="600">{row.value === null ? row.closed ? "Closed" : "No data" : `${(kind === "growth" || kind === "change") && row.value > 0 ? "+" : ""}${format(row.value)}`}</text>
-                  {kind === "total" && row.coverage && <text x="285" y={182 + index * 80} fill={row.coverage.recordedPlatforms < row.coverage.totalPlatforms ? "#fbbf24" : "#94a3b8"} fontSize="12">{row.coverage.recordedPlatforms} / {row.coverage.totalPlatforms} platforms recorded{row.coverage.closedPlatforms ? ` · ${row.coverage.closedPlatforms} closed` : ""}{row.value !== null && row.coverage.recordedPlatforms < row.coverage.totalPlatforms ? " · Partial total" : ""}</text>}
-                  {kind === "change" && lookback && row.since && <text x="285" y={182 + index * 80} fill="#94a3b8" fontSize="12">vs {weekday(row.since)} {row.since.slice(5)}{row.since !== previousDate(date) ? ` · ${Math.round((Date.parse(date) - Date.parse(row.since)) / 86400000)} days earlier` : ""}</text>}
-                  {kind === "growth" && row.growth && <text x="285" y={182 + index * 80} fill="#94a3b8" fontSize="12">{row.growth.start.slice(5)} → {row.growth.end.slice(5)} · {row.growth.percent === null ? (presentation ? "% unavailable (non-positive baseline)" : "% unavailable (starts at zero)") : `${row.growth.percent > 0 ? "+" : ""}${row.growth.percent.toFixed(2)}%`}</text>}
+                  <text x="1048" y={153 + index * 80} textAnchor="end" fill={row.value === null ? "#64748b" : "#f8fafc"} fontSize="17" fontWeight="600">{row.value === null ? row.closed ? "Closed" : kind === "change" && row.countedOn ? row.countedOn === date ? "First count" : "Not counted" : kind === "growth" ? "No data" : "Not counted yet" : `${(kind === "growth" || kind === "change") && row.value > 0 ? "+" : ""}${format(row.value)}`}</text>
+                  {kind === "total" && row.coverage && <text x="285" y={182 + index * 80} fill={row.coverage.uncounted.length ? "#fbbf24" : "#94a3b8"} fontSize="12">{coverageText(row.coverage, date)}</text>}
+                  {kind === "daily" && row.value !== null && row.countedOn !== date && <text x="285" y={182 + index * 80} fill="#94a3b8" fontSize="12">Last counted {weekday(row.countedOn!)} {shortDate(row.countedOn!)}</text>}
+                  {kind === "change" && row.value !== null && row.since && <text x="285" y={182 + index * 80} fill="#94a3b8" fontSize="12">vs {weekday(row.since)} {shortDate(row.since)}{row.since !== previousDate(date) ? ` · ${Math.round((Date.parse(date) - Date.parse(row.since)) / 86400000)} days earlier` : ""}</text>}
+                  {kind === "change" && row.value === null && !row.closed && row.countedOn && <text x="285" y={182 + index * 80} fill="#94a3b8" fontSize="12">{row.countedOn === date ? "No earlier count to compare with" : `Not counted on ${shortDate(date)} · last counted ${shortDate(row.countedOn)}`}</text>}
+                  {kind === "growth" && row.growth && <text x="285" y={182 + index * 80} fill="#94a3b8" fontSize="12">{shortDate(row.growth.start)} → {shortDate(row.growth.end)} · {row.growth.percent === null ? (presentation ? "% unavailable (non-positive baseline)" : "% unavailable (starts at zero)") : `${row.growth.percent > 0 ? "+" : ""}${row.growth.percent.toFixed(2)}%`}</text>}
                </g>)}
             </>}
             <line x1="40" x2="1060" y1={height - 42} y2={height - 42} stroke="#263247" />
-            <text x="40" y={height - 20} fill="#64748b" fontSize="11">{presentation ? presentation.source ?? "STATISTICS" : "MARKETING METRICS"} / {presentation?.footer ?? (kind === "total" ? "Sum across platforms; audiences may overlap. Partial totals use recorded counts only." : kind === "change" ? "Selected day minus previous calendar day; both figures required" : kind === "trend" ? connectGaps ? "Lines connect recorded counts across missing days; dots mark recorded values." : "Gaps indicate unrecorded days" : kind === "growth" ? "First to last recorded date per centre; periods may differ" : "Recorded counts on the selected date only")}</text>
+            <text x="40" y={height - 20} fill="#64748b" fontSize="11">{presentation ? presentation.source ?? "STATISTICS" : "MARKETING METRICS"} / {presentation?.footer ?? (kind === "total" ? "Each platform's latest count, added up; audiences may overlap. A partial total leaves out platforms never counted." : kind === "change" ? "Count on the selected day minus the centre's previous count; centres not counted that day show no change" : kind === "trend" ? connectGaps ? "Dots mark counts; a count stands until the next one. Hover shows each day's latest count." : "Gaps indicate unrecorded days" : kind === "growth" ? "From each centre's last count before the month (or its first in it) to its latest count" : "Each centre's latest count on or before the selected day")}</text>
             <text x="1060" y={height - 20} textAnchor="end" fill="#94a3b8" fontSize="11">{monthLabel.toUpperCase()}</text>
          </svg>)}</div>}
       {error && <p role="alert" className={styles.error}>{error}</p>}
