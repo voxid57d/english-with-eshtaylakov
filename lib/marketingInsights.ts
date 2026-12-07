@@ -180,3 +180,55 @@ export function rankingOverTime(source: TotalAudienceSeries, dailyLimit = 45): R
    overtakes.sort((a, b) => b.date.localeCompare(a.date) || a.centre.name.localeCompare(b.centre.name) || a.passed.name.localeCompare(b.passed.name));
    return { dates, series: trimmed, overtakes };
 }
+
+export type PlatformMixSnapshot = {
+   date: string;
+   total: number;
+   parts: { platformId: string; count: number; share: number }[];
+   /** Platforms open that day but never counted by then. */
+   uncounted: string[];
+   /** Platforms whose channel was closed that day. */
+   closed: string[];
+};
+export type PlatformMix = (MarketingCentre & { start: PlatformMixSnapshot; end: PlatformMixSnapshot; shift: { platformId: string; points: number } | null })[];
+
+/** Each platform's latest count on or before `date` (same channel), as a share of the centre's total. */
+export function platformMixOn(centreId: string, platformIds: string[], entries: MarketingEntry[], date: string, closures: MarketingClosure[] = []): PlatformMixSnapshot {
+   const parts: PlatformMixSnapshot["parts"] = [];
+   const uncounted: string[] = [];
+   const closed: string[] = [];
+   for (const platformId of platformIds) {
+      if (closureOn(closures, centreId, platformId, date)) { closed.push(platformId); continue; }
+      const channel = channelIndex(closures, centreId, platformId, date);
+      let latest: MarketingEntry | undefined;
+      for (const entry of entries) {
+         if (entry.centre_id !== centreId || entry.platform_id !== platformId || entry.entry_date > date) continue;
+         if (channelIndex(closures, centreId, platformId, entry.entry_date) !== channel) continue;
+         if (!latest || entry.entry_date > latest.entry_date) latest = entry;
+      }
+      if (latest) parts.push({ platformId, count: latest.subscribers, share: 0 }); else uncounted.push(platformId);
+   }
+   const total = parts.reduce((sum, part) => sum + part.count, 0);
+   return { date, total, parts: parts.map((part) => ({ ...part, share: total > 0 ? part.count / total * 100 : 0 })), uncounted, closed };
+}
+
+/**
+ * Platform mix per centre at the start of a period and at its latest counted day,
+ * with the platform whose share moved most (in percentage points, only when both days have counts).
+ */
+export function platformMix(centres: MarketingCentre[], platformIds: string[], entries: MarketingEntry[], start: string, end: string, closures: MarketingClosure[] = []): PlatformMix {
+   const latest = entries.reduce((max, entry) => entry.entry_date <= end && entry.entry_date > max && platformIds.includes(entry.platform_id) ? entry.entry_date : max, "");
+   const last = latest && latest >= start ? latest : end;
+   return centres.map((centre) => {
+      const before = platformMixOn(centre.id, platformIds, entries, start, closures);
+      const after = platformMixOn(centre.id, platformIds, entries, last, closures);
+      let shift: PlatformMix[number]["shift"] = null;
+      if (before.total > 0 && after.total > 0 && last > start) {
+         for (const platformId of platformIds) {
+            const points = (after.parts.find((part) => part.platformId === platformId)?.share ?? 0) - (before.parts.find((part) => part.platformId === platformId)?.share ?? 0);
+            if (Math.abs(points) >= 0.5 && (!shift || Math.abs(points) > Math.abs(shift.points))) shift = { platformId, points };
+         }
+      }
+      return { ...centre, start: before, end: after, shift };
+   });
+}

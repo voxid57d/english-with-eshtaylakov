@@ -45,8 +45,9 @@ const Insights = load("components/marketing/MarketingInsights.tsx", {
 }).default;
 const WeeklyChart = load("components/marketing/WeeklyGainsChart.tsx", { react: React, "react/jsx-runtime": jsxRuntime, "./MarketingInsightChart": insightCharts });
 const RankChart = load("components/marketing/RankingChart.tsx", { react: React, "react/jsx-runtime": jsxRuntime, "./MarketingInsightChart": insightCharts });
+const MixChart = load("components/marketing/PlatformMixChart.tsx", { react: React, "react/jsx-runtime": jsxRuntime, "./MarketingInsightChart": insightCharts });
 const TotalPeriod = load("components/marketing/TotalAudiencePeriod.tsx", {
-   "./WeeklyGainsChart": WeeklyChart, "./RankingChart": RankChart,
+   "./WeeklyGainsChart": WeeklyChart, "./RankingChart": RankChart, "./PlatformMixChart": MixChart,
    react: React, "react/jsx-runtime": jsxRuntime, "@/components/ui/CalendarInput": { default: SharedPicker }, "@/lib/marketingInsights": insights,
    "@/lib/marketingMetrics": metrics, "@/lib/getSupabaseAccessToken": { getSupabaseAccessToken: async () => "test-token" },
    "./MarketingChart": { default: AudienceChart }, "./marketing.module.css": { default: {} },
@@ -551,7 +552,7 @@ test("centre checkboxes exclude centres from every chart and export while allowi
    const html = renderToStaticMarkup(React.createElement(Charts, { ...props, excluded: new Set(["hidden"]) }));
    assert.equal((html.match(/type="checkbox"/g) || []).length, 2);
    const charts = [...html.matchAll(/<svg[^>]*role="img"[\s\S]*?<\/svg>/g)].map((match) => match[0]);
-   assert.equal(charts.length, 13); // Existing five, total audience over a period, its growth, ranking and weekly gains, range audience, growth rate, heatmap, and audience share.
+   assert.equal(charts.length, 14); // Existing five, total audience over a period, its growth, ranking, platform mix and weekly gains, range audience, growth rate, heatmap, and audience share.
    for (const chart of charts) {
       assert.match(chart, /Visible centre/);
       assert.doesNotMatch(chart, /Hidden centre|99,999|199,999/);
@@ -1080,4 +1081,48 @@ test("ranking chart draws positions, labels final places, and lists the latest o
    assert.doesNotMatch(html, /NaN|Infinity/);
    const calm = renderToStaticMarkup(React.createElement(RankChart.default, { ranking: insights.rankingOverTime([{ id: "a", name: "Chilonzor", color: "#10b981", points: days.map((date) => point(date, 5)) }]), platformName: "Telegram", periodLabel: "September 2026", filename: "ranking.jpg" }));
    assert.match(calm, /No centre overtook another/);
+});
+
+test("platform mix splits each centre's audience by platform at the period's start and latest counted day", () => {
+   const centres = [{ id: centre_id, name: "A", color: "#10b981" }];
+   const yt = "yt";
+   const entries = [change(300, "2026-08-28"), { ...change(100, "2026-08-30"), platform_id: yt }, change(400, "2026-09-10"), { ...change(600, "2026-09-12"), platform_id: yt }, change(999, "2026-10-01")];
+   const [mix] = insights.platformMix(centres, [platform_id, yt], entries, "2026-09-01", "2026-09-30");
+   assert.equal(mix.start.date, "2026-09-01");
+   assert.equal(mix.start.total, 400);
+   assert.equal(mix.start.parts.map((part) => `${part.platformId}:${part.share}`).join(), `${platform_id}:75,yt:25`);
+   assert.equal(mix.end.date, "2026-09-12"); // The latest counted day, not the end of the month.
+   assert.equal(mix.end.total, 1000);
+   // Telegram 75% → 40% and YouTube 25% → 60%: equal moves, so the first platform is named.
+   assert.equal(mix.shift.platformId, platform_id);
+   assert.equal(mix.shift.points, -35);
+   // Uncounted and closed platforms are reported, not counted as zero.
+   const [partial] = insights.platformMix(centres, [platform_id, yt, "tiktok"], entries, "2026-08-29", "2026-09-30", [{ ...closure("2026-09-11"), platform_id: yt }]);
+   assert.equal(partial.start.uncounted.join(), "yt,tiktok");
+   assert.equal(partial.end.closed.join(), "yt");
+   assert.equal(partial.end.total, 400);
+   assert.equal(partial.end.parts[0].share, 100);
+   const [empty] = insights.platformMix(centres, [platform_id], [], "2026-09-01", "2026-09-30");
+   assert.equal(empty.start.total, 0);
+   assert.equal(empty.shift, null);
+});
+
+test("platform mix chart stacks shares, uses brand colours, and notes closed or uncounted platforms", () => {
+   const platforms = [{ id: platform_id, name: "Telegram" }, { id: "yt", name: "YouTube" }, { id: "x1", name: "Odnoklassniki" }, { id: "x2", name: "Threads" }];
+   const colors = MixChart.platformColors(platforms);
+   assert.equal(colors.get(platform_id), "#29a9eb");
+   assert.equal(colors.get("yt"), "#ef4444");
+   assert.notEqual(colors.get("x1"), colors.get("x2"));
+   const centres = [{ id: centre_id, name: "Chilonzor", color: "#10b981" }];
+   const entries = [change(300, "2026-08-28"), { ...change(100, "2026-08-30"), platform_id: "yt" }, change(400, "2026-09-10"), { ...change(600, "2026-09-12"), platform_id: "yt" }];
+   const mix = insights.platformMix(centres, platforms.map((platform) => platform.id), entries, "2026-09-01", "2026-09-30");
+   const html = renderToStaticMarkup(React.createElement(MixChart.default, { mix, platforms, periodLabel: "September 2026", filename: "mix.jpg" }));
+   assert.match(html, />75%</);
+   assert.match(html, />60%</);
+   assert.match(html, /Start · Sep 1/);
+   assert.match(html, /Latest · Sep 12/);
+   assert.match(html, /Chilonzor · YouTube · Sep 12: 600 \(60.0%\)/);
+   assert.match(html, /Biggest shift: <tspan fill="#29a9eb" font-weight="600">Telegram<\/tspan> −35.0 pts/);
+   assert.match(html, /Odnoklassniki, Threads not counted at start/);
+   assert.doesNotMatch(html, /NaN|Infinity/);
 });

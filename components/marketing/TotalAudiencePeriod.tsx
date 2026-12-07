@@ -3,9 +3,10 @@
 import { useEffect, useMemo, useState } from "react";
 import CalendarInput from "@/components/ui/CalendarInput";
 import { getSupabaseAccessToken } from "@/lib/getSupabaseAccessToken";
-import { rankingOverTime, totalAudienceSeries, weeklyGains } from "@/lib/marketingInsights";
+import { platformMix, rankingOverTime, totalAudienceSeries, weeklyGains } from "@/lib/marketingInsights";
 import { dateRangeDays, previousDate, type MarketingCentre, type MarketingClosure, type MarketingEntry, type MarketingPlatform } from "@/lib/marketingMetrics";
 import MarketingChart, { type ChartMarker } from "./MarketingChart";
+import PlatformMixChart from "./PlatformMixChart";
 import RankingChart from "./RankingChart";
 import WeeklyGainsChart from "./WeeklyGainsChart";
 import styles from "./marketing.module.css";
@@ -77,6 +78,8 @@ export default function TotalAudiencePeriod({ centres, platforms, entries, days,
    const ranking = useMemo(() => rankingOverTime(!rankingPlatformName ? series
       : periodDays.length ? totalAudienceSeries(centres, [rankingPlatform], periodEntries, periodDays, closures, closedMode === "likeForLike") : []),
       [series, rankingPlatform, rankingPlatformName, centres, periodEntries, periodDays, closures, closedMode]);
+   const mix = useMemo(() => periodDays.length ? platformMix(centres, platforms.map((platform) => platform.id), periodEntries, periodDays[0], periodDays[periodDays.length - 1], closures) : [],
+      [centres, platforms, periodEntries, periodDays, closures]);
    const weeklyPlatformName = platforms.find((platform) => platform.id === weeklyPlatform)?.name;
    const weekly = useMemo(() => periodDays.length ? weeklyGains(centres, weeklyPlatformName ? [weeklyPlatform] : platforms.map((platform) => platform.id), periodEntries, periodDays[0], periodDays[periodDays.length - 1], closures) : { weeks: [], series: [] },
       [centres, platforms, weeklyPlatform, weeklyPlatformName, periodEntries, periodDays, closures]);
@@ -132,6 +135,7 @@ export default function TotalAudiencePeriod({ centres, platforms, entries, days,
             </div>
             <RankingChart ranking={ranking} platformName={rankingPlatformName ?? "All platforms"} periodLabel={periodLabel}
                filename={`marketing-ranking-${(rankingPlatformName ?? "all-platforms").replace(/[^a-z0-9]+/gi, "-")}-${filePeriod}.jpg`} />
+            <PlatformMixChart mix={mix} platforms={platforms} periodLabel={periodLabel} filename={`marketing-platform-mix-${filePeriod}.jpg`} />
             <div className={styles.filters}>
                <label className={styles.field}>Weekly new subscribers for<select value={weeklyPlatformName ? weeklyPlatform : ""} onChange={(event) => setWeeklyPlatform(event.target.value)}>
                   <option value="">All platforms</option>{platforms.map((platform) => <option key={platform.id} value={platform.id}>{platform.name}</option>)}
