@@ -17,6 +17,8 @@ const wrap = (text: string, length: number) => text.match(new RegExp(`.{1,${leng
 export type ChartPresentation = {
    title: string; subtitle: string; toolbar: string; axisLabel: string;
    footer: string; filename: string; emptyMessage: string;
+   /** Footer source label; defaults to STATISTICS. */
+   source?: string;
 };
 
 export default function MarketingChart({ kind, centres, entries, platformId, platformName, platformLogo, platforms = emptyPlatforms, days, date, monthLabel, presentation, fitTrend = false, connectGaps = false, dashGaps = false, lookback, period = "month" }: {
@@ -60,7 +62,7 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
    const values = kind === "trend" ? series.flatMap((centre) => centre.points.flatMap((point) => point.value === null ? [] : [point.value])) : rows.map((row) => row.value ?? 0);
    const { min, max } = kind === "trend" && fitTrend ? trendBounds(values) : { min: Math.min(0, ...values), max: Math.max(1, ...values) };
    // Exact labels avoid identical compact ticks when the visible range is narrow.
-   const tickLabel = kind === "trend" && fitTrend ? (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 4 }) : compact;
+   const tickLabel = kind === "trend" && fitTrend ? (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: max - min >= 8 ? 0 : 4 }) : compact;
    const trendLeft = fitTrend ? 190 : 100;
    const x = (index: number) => trendLeft + index / Math.max(days.length - 1, 1) * (1030 - trendLeft);
    const y = (value: number) => 425 - (value - min) / (max - min) * 260;
@@ -126,7 +128,7 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
                </g>)}
             </>}
             <line x1="40" x2="1060" y1={height - 42} y2={height - 42} stroke="#263247" />
-            <text x="40" y={height - 20} fill="#64748b" fontSize="11">{presentation ? "STATISTICS" : "MARKETING METRICS"} / {presentation?.footer ?? (kind === "total" ? "Sum across platforms; audiences may overlap. Partial totals use recorded counts only." : kind === "change" ? "Selected day minus previous calendar day; both figures required" : kind === "trend" ? connectGaps ? "Lines connect recorded counts across missing days; dots mark recorded values." : "Gaps indicate unrecorded days" : kind === "growth" ? "First to last recorded date per centre; periods may differ" : "Recorded counts on the selected date only")}</text>
+            <text x="40" y={height - 20} fill="#64748b" fontSize="11">{presentation ? presentation.source ?? "STATISTICS" : "MARKETING METRICS"} / {presentation?.footer ?? (kind === "total" ? "Sum across platforms; audiences may overlap. Partial totals use recorded counts only." : kind === "change" ? "Selected day minus previous calendar day; both figures required" : kind === "trend" ? connectGaps ? "Lines connect recorded counts across missing days; dots mark recorded values." : "Gaps indicate unrecorded days" : kind === "growth" ? "First to last recorded date per centre; periods may differ" : "Recorded counts on the selected date only")}</text>
             <text x="1060" y={height - 20} textAnchor="end" fill="#94a3b8" fontSize="11">{monthLabel.toUpperCase()}</text>
          </svg>)}</div>}
       {error && <p role="alert" className={styles.error}>{error}</p>}

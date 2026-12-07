@@ -43,6 +43,11 @@ const Insights = load("components/marketing/MarketingInsights.tsx", {
    "@/lib/marketingMetrics": metrics, "@/lib/getSupabaseAccessToken": { getSupabaseAccessToken: async () => "test-token" },
    "./MarketingInsightChart": insightCharts, "./MarketingDatePicker": { default: DatePicker }, "./MarketingChart": { default: AudienceChart }, "./marketing.module.css": { default: {} },
 }).default;
+const TotalPeriod = load("components/marketing/TotalAudiencePeriod.tsx", {
+   react: React, "react/jsx-runtime": jsxRuntime, "@/components/ui/CalendarInput": { default: SharedPicker }, "@/lib/marketingInsights": insights,
+   "@/lib/marketingMetrics": metrics, "@/lib/getSupabaseAccessToken": { getSupabaseAccessToken: async () => "test-token" },
+   "./MarketingChart": { default: AudienceChart }, "./marketing.module.css": { default: {} },
+}).default;
 const logo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
 const { monthDays, parseSubscribers, validateChanges, platformSeries, growthBetween } = metrics;
 const centre_id = "00000000-0000-0000-0000-000000000001";
@@ -530,7 +535,7 @@ test("centre checkboxes exclude centres from every chart and export while allowi
    }).default;
    const Charts = load("components/marketing/MarketingCharts.tsx", {
       react: React, "react/jsx-runtime": jsxRuntime,
-      "./MarketingChart": { default: Chart }, "./MarketingInsights": { default: Insights }, "./marketing.module.css": { default: {} },
+      "./MarketingChart": { default: Chart }, "./MarketingInsights": { default: Insights }, "./TotalAudiencePeriod": { default: TotalPeriod }, "./marketing.module.css": { default: {} },
    }).default;
    const centres = [{ id: centre_id, name: "Visible centre", color: "#10b981" }, { id: "hidden", name: "Hidden centre", color: "#6366f1" }];
    const platform = { id: platform_id, name: "Telegram" };
@@ -539,7 +544,7 @@ test("centre checkboxes exclude centres from every chart and export while allowi
    const html = renderToStaticMarkup(React.createElement(Charts, { ...props, excluded: new Set(["hidden"]) }));
    assert.equal((html.match(/type="checkbox"/g) || []).length, 2);
    const charts = [...html.matchAll(/<svg[^>]*role="img"[\s\S]*?<\/svg>/g)].map((match) => match[0]);
-   assert.equal(charts.length, 9); // Existing five, range audience, growth rate, heatmap, and audience share.
+   assert.equal(charts.length, 11); // Existing five, total audience over a period and its growth, range audience, growth rate, heatmap, and audience share.
    for (const chart of charts) {
       assert.match(chart, /Visible centre/);
       assert.doesNotMatch(chart, /Hidden centre|99,999|199,999/);
@@ -763,4 +768,37 @@ test("opt-in dashed gaps bridge unrecorded days instead of breaking the line", (
    assert.equal((dashed.match(/stroke-dasharray="5 6"/g) || []).length, 1);
    const broken = renderToStaticMarkup(React.createElement(AudienceChart, props));
    assert.doesNotMatch(broken, /stroke-dasharray="5 6"/);
+});
+
+test("total audience adds every platform's latest count, carries skipped days, and stops after the last count", () => {
+   const other = "other-platform";
+   const entries = [
+      change(100, "2026-09-02"), { ...change(40, "2026-09-04"), platform_id: other }, change(110, "2026-09-05"),
+      { ...change(999, "2026-09-05"), platform_id: "not-listed" }, { ...change(5, "2026-09-03"), centre_id: "second" },
+   ];
+   const series = insights.totalAudienceSeries([{ id: centre_id, name: "A", color: "#10b981" }, { id: "second", name: "B", color: "#6366f1" }, { id: "empty", name: "C", color: "#f59e0b" }],
+      [platform_id, other], entries, metrics.dateRangeDays("2026-09-01", "2026-09-07"));
+   assert.equal(series[0].points.map((point) => point.value ?? "").join(), ",100,100,140,150,,");
+   assert.equal(series[0].points.map((point) => point.platforms).join(), "0,1,1,2,2,0,0");
+   // An earlier count before the period still counts as the starting figure.
+   const later = insights.totalAudienceSeries([{ id: centre_id, name: "A", color: "#10b981" }], [platform_id, other], entries, metrics.dateRangeDays("2026-09-03", "2026-09-05"));
+   assert.equal(later[0].points.map((point) => point.value).join(), "100,140,150");
+   assert.equal(series[1].points.map((point) => point.value ?? "").join(), ",,5,,,,");
+   assert.ok(series[2].points.every((point) => point.value === null));
+});
+
+test("total audience period section defaults to the loaded month and draws its totals", () => {
+   const centres = [{ id: centre_id, name: "Visible centre", color: "#10b981" }];
+   const other = "other-platform";
+   const html = renderToStaticMarkup(React.createElement(TotalPeriod, {
+      centres, platforms: [{ id: platform_id, name: "Telegram" }, { id: other, name: "Instagram" }], days: monthDays("2026-09"), monthLabel: "September 2026",
+      entries: [change(100, "2026-09-02"), { ...change(40, "2026-09-04"), platform_id: other }, change(110, "2026-09-10")],
+   }));
+   assert.match(html, /Total audience over a period/);
+   assert.match(html, /<option value="month" selected="">This month<\/option>/);
+   assert.match(html, /Last 12 months/);
+   assert.match(html, /Total audience over time/);
+   assert.match(html, /150/);
+   assert.match(html, /marketing-total-audience-2026-09|Export JPG/);
+   assert.doesNotMatch(html, /NaN|Infinity|Loading this period/);
 });

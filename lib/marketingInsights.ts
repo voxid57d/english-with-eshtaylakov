@@ -39,3 +39,28 @@ export function competitorGapSeries(centres: MarketingCentre[], entries: Marketi
       date: point.date, value: point.value !== null && competitor.points[index].value !== null ? point.value - competitor.points[index].value! : null,
    })) }];
 }
+
+export type TotalAudienceSeries = { id: string; name: string; color: string; points: { date: string; value: number | null; platforms: number }[] }[];
+
+/**
+ * Total audience per centre per day: the sum of every platform's latest count on or before that day.
+ * A platform not recorded that day keeps its last count, so skipped days never dip the total.
+ * Platforms with no count yet are left out (`platforms` says how many were counted).
+ * Days after the last recorded date are empty, so the line never runs into the future.
+ */
+export function totalAudienceSeries(centres: MarketingCentre[], platformIds: string[], entries: MarketingEntry[], days: string[]): TotalAudienceSeries {
+   const allowed = new Set(platformIds);
+   const end = days[days.length - 1];
+   const relevant = entries.filter((entry) => allowed.has(entry.platform_id) && entry.entry_date <= end).sort((a, b) => a.entry_date.localeCompare(b.entry_date));
+   return centres.map((centre) => {
+      const own = relevant.filter((entry) => entry.centre_id === centre.id);
+      const lastRecorded = own.at(-1)?.entry_date ?? "";
+      const latest = new Map<string, number>();
+      let index = 0;
+      return { ...centre, points: days.map((date) => {
+         while (index < own.length && own[index].entry_date <= date) { latest.set(own[index].platform_id, own[index].subscribers); index++; }
+         if (!latest.size || date > lastRecorded) return { date, value: null, platforms: 0 };
+         return { date, value: [...latest.values()].reduce((sum, count) => sum + count, 0), platforms: latest.size };
+      }) };
+   });
+}
