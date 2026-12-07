@@ -6,16 +6,17 @@ import CalendarInput from "@/components/ui/CalendarInput";
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 import { getSupabaseAccessToken } from "@/lib/getSupabaseAccessToken";
 import { preparePlatformLogo } from "@/lib/marketingLogo";
-import { CENTRE_COLORS, entryKey, monthDays, previousDate, parseSubscribers, type MarketingChange, type MarketingData, type MarketingEntry } from "@/lib/marketingMetrics";
+import { CENTRE_COLORS, closureOn, entryKey, monthDays, previousDate, parseSubscribers, type MarketingChange, type MarketingData, type MarketingEntry } from "@/lib/marketingMetrics";
 import { installUnsavedChangesGuard } from "@/lib/unsavedChanges";
 import { useLocalToday } from "@/lib/useLocalToday";
 import MarketingCharts from "./MarketingCharts";
 import PlatformProfileLink from "./PlatformProfileLink";
+import ChannelStatus, { type ClosureInput } from "./ChannelStatus";
 import styles from "./marketing.module.css";
 
 type Draft = { centre_id: string; platform_id: string; entry_date: string; text: string };
 type Editor = { kind: "centre" | "platform"; id?: string; name: string; color: string; logo_data_url?: string | null };
-const emptyData: MarketingData = { centres: [], platforms: [], entries: [], profileLinks: [], canManage: false };
+const emptyData: MarketingData = { centres: [], platforms: [], entries: [], profileLinks: [], closures: [], closuresReady: false, canManage: false };
 
 async function request(path: string, body?: unknown, signal?: AbortSignal) {
    const token = await getSupabaseAccessToken();
@@ -65,6 +66,18 @@ export default function MarketingMetrics() {
       }));
    }
 
+   async function saveClosure(closure: ClosureInput) {
+      const result = await request("", { action: "closure", ...closure });
+      setData((previous) => ({ ...previous, closures: [...previous.closures.filter((item) => item.id !== result.closure.id), result.closure].sort((a, b) => a.closed_on.localeCompare(b.closed_on)) }));
+      setNotice(closure.id ? "New channel saved." : "Channel marked as closed.");
+   }
+
+   async function deleteClosure(id: string) {
+      await request("", { action: "deleteClosure", id });
+      setData((previous) => ({ ...previous, closures: previous.closures.filter((item) => item.id !== id) }));
+      setNotice("Closed period removed.");
+   }
+
    useEffect(() => {
       const controller = new AbortController();
       setLoading(true); setLoadError("");
@@ -98,7 +111,9 @@ export default function MarketingMetrics() {
    const invalidCount = Object.values(drafts).filter((draft) => { try { parseSubscribers(draft.text); return false; } catch { return true; } }).length;
    const rows = useMemo(() => data.centres.filter((centre) => centre.name.toLowerCase().includes(search.toLowerCase())).flatMap((centre) => data.platforms.filter((item) => !sheetPlatform || item.id === sheetPlatform).map((item) => ({ centre, platform: item }))), [data.centres, data.platforms, search, sheetPlatform]);
    const countsOnDate = effectiveEntries.filter((entry) => entry.entry_date === date);
-   const possible = data.centres.length * data.platforms.length;
+   // Closed channels have nothing to record that day.
+   const possible = data.centres.length * data.platforms.length - data.centres.reduce((sum, centre) => sum + data.platforms.filter((item) => closureOn(data.closures, centre.id, item.id, date)).length, 0);
+   const statusDate = today.startsWith(month) ? today : days[days.length - 1];
 
    const updateDrafts = useCallback((updates: Draft[]) => {
       setDrafts((previous) => {
@@ -126,6 +141,8 @@ export default function MarketingMetrics() {
       try {
          const updates = grid.flatMap((cells, r) => cells.map((value, c) => {
             parseSubscribers(value);
+            const row = rows[rowIndex + r];
+            if (closureOn(data.closures, row.centre.id, row.platform.id, days[dayIndex + c])) throw new Error(`${row.centre.name} · ${row.platform.name} was closed on ${days[dayIndex + c]}.`);
             return { centre_id: rows[rowIndex + r].centre.id, platform_id: rows[rowIndex + r].platform.id, entry_date: days[dayIndex + c], text: value.trim() };
          }));
          updateDrafts(updates); setError("");
@@ -198,18 +215,22 @@ export default function MarketingMetrics() {
          <div className={styles.navigation}><div className={styles.tabs} role="tablist" aria-label="Marketing views"><button role="tab" aria-selected={tab === "sheet"} aria-controls="marketing-panel" id="sheet-tab" onClick={() => setTab("sheet")}>Monthly table</button><button role="tab" aria-selected={tab === "charts"} aria-controls="marketing-panel" id="charts-tab" onClick={() => setTab("charts")}>Charts & insights</button></div><div className={styles.saveArea}><span aria-live="polite">{draftCount ? `${draftCount} unsaved ${draftCount === 1 ? "cell" : "cells"}${invalidCount ? ` · ${invalidCount} invalid` : ""}` : data.canManage ? "All changes saved" : "View-only access"}</span>{data.canManage && <button className={styles.primary} disabled={saving || !draftCount || !!invalidCount} onClick={() => void saveEntries()}>{saving ? "Saving…" : "Save changes"}</button>}</div></div>
          {!data.centres.length || !data.platforms.length ? <section className={styles.empty}><div className={styles.emptyIcon}>↗</div><h2>Build your comparison set</h2><p>Add learning centres and the platforms you compete on. Your monthly table and charts will appear here.</p>{data.canManage && <button className={styles.primary} onClick={() => setManaging(true)}>+ Add centres & platforms</button>}</section> :
             <section id="marketing-panel" role="tabpanel" aria-labelledby={`${tab === "sheet" ? "sheet" : "charts"}-tab`}>
-               {tab === "sheet" ? <div className={styles.sheetCard}><div className={styles.sheetHeader}><div><h2>{monthLabel}</h2><p>Enter counts daily, or paste a range from a spreadsheet. Blank = unrecorded; 0 = zero.</p></div><div className={styles.filters}><label className={styles.field}>Find centre<input type="search" placeholder="Search centres…" value={search} onChange={(event) => setSearch(event.target.value)} /></label><label className={styles.field}>Platform<select value={sheetPlatform} onChange={(event) => setSheetPlatform(event.target.value)}><option value="">All platforms</option>{data.platforms.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label></div></div>
-                  <div className={styles.tableScroll} tabIndex={0} aria-label="Monthly subscriber entry table, scroll horizontally for more days"><table className={styles.table}><caption className={styles.srOnly}>Daily subscriber counts for {monthLabel}</caption><thead><tr><th scope="col">Learning centre</th><th scope="col">Platform</th>{days.map((day) => <th scope="col" key={day} className={day === today ? styles.today : ""}><span>{day.slice(-2)}</span><small>{new Date(`${day}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" })}</small></th>)}</tr></thead><tbody>{rows.map((row, rowIndex) => <tr key={`${row.centre.id}-${row.platform.id}`}><th scope="row"><i style={{ background: row.centre.color }} />{row.centre.name}</th><td><PlatformProfileLink centreName={row.centre.name} platformName={row.platform.name} url={profileLinks.get(`${row.centre.id}|${row.platform.id}`)} canManage={data.canManage} onSave={(url) => saveProfileLink(row.centre.id, row.platform.id, url)} /></td>{days.map((day, dayIndex) => {
+               {tab === "sheet" ? <div className={styles.sheetCard}><div className={styles.sheetHeader}><div><h2>{monthLabel}</h2><p>Enter counts daily, or paste a range from a spreadsheet. Blank = unrecorded; 0 = zero. Use ⊘ next to a platform when a channel is banned or deleted.</p></div><div className={styles.filters}><label className={styles.field}>Find centre<input type="search" placeholder="Search centres…" value={search} onChange={(event) => setSearch(event.target.value)} /></label><label className={styles.field}>Platform<select value={sheetPlatform} onChange={(event) => setSheetPlatform(event.target.value)}><option value="">All platforms</option>{data.platforms.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label></div></div>
+                  <div className={styles.tableScroll} tabIndex={0} aria-label="Monthly subscriber entry table, scroll horizontally for more days"><table className={styles.table}><caption className={styles.srOnly}>Daily subscriber counts for {monthLabel}</caption><thead><tr><th scope="col">Learning centre</th><th scope="col">Platform</th>{days.map((day) => <th scope="col" key={day} className={day === today ? styles.today : ""}><span>{day.slice(-2)}</span><small>{new Date(`${day}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" })}</small></th>)}</tr></thead><tbody>{rows.map((row, rowIndex) => <tr key={`${row.centre.id}-${row.platform.id}`}><th scope="row"><i style={{ background: row.centre.color }} />{row.centre.name}</th><td><div className={styles.platformCell}><PlatformProfileLink centreName={row.centre.name} platformName={row.platform.name} url={profileLinks.get(`${row.centre.id}|${row.platform.id}`)} canManage={data.canManage} onSave={(url) => saveProfileLink(row.centre.id, row.platform.id, url)} /><ChannelStatus centreId={row.centre.id} platformId={row.platform.id} centreName={row.centre.name} platformName={row.platform.name} closures={data.closures.filter((closure) => closure.centre_id === row.centre.id && closure.platform_id === row.platform.id)} asOf={statusDate} today={today} canManage={data.canManage} ready={data.closuresReady} onSave={saveClosure} onDelete={deleteClosure} /></div></td>{days.map((day, dayIndex) => {
                      const key = entryKey(row.centre.id, row.platform.id, day);
+                     const closure = closureOn(data.closures, row.centre.id, row.platform.id, day);
+                     if (closure) return <td key={day} className={[styles.closedCell, day === today ? styles.todayCell : ""].join(" ")}><input aria-label={`${row.centre.name}, ${row.platform.name}, ${day}, channel closed`} title={`Channel closed since ${closure.closed_on}${closure.note ? ` · ${closure.note}` : ""}`} value="" readOnly placeholder="CLOSED" onKeyDown={(event) => {
+                        if (event.key === "Enter") { event.preventDefault(); const inputs = event.currentTarget.closest("tbody")?.querySelectorAll<HTMLInputElement>(":scope > tr > td > input"); inputs?.[Math.min((rowIndex + 1) * days.length + dayIndex, rows.length * days.length - 1)]?.focus(); }
+                     }} /></td>;
                      const draft = drafts[key];
                      const value = draft ? draft.text : recorded.has(key) ? recorded.get(key)!.toLocaleString("en-US") : "";
                      let invalid = false;
                      if (draft) { try { parseSubscribers(draft.text); } catch { invalid = true; } }
                      return <td key={day} className={[draft ? styles.edited : "", day === today ? styles.todayCell : "", invalid ? styles.invalid : ""].join(" ")}><input aria-label={`${row.centre.name}, ${row.platform.name}, ${day}`} aria-invalid={invalid} title={invalid ? "Enter a non-negative whole subscriber count." : `${row.centre.name} · ${row.platform.name} · ${day}`} inputMode="numeric" autoComplete="off" value={value} readOnly={!data.canManage || saving} placeholder="—" onChange={(event) => updateDrafts([{ centre_id: row.centre.id, platform_id: row.platform.id, entry_date: day, text: event.target.value }])} onPaste={(event) => { if (data.canManage && !saving) pasteCells(event, rowIndex, dayIndex); }} onKeyDown={(event) => {
-                        if (event.key === "Enter") { event.preventDefault(); const inputs = event.currentTarget.closest("tbody")?.querySelectorAll("input"); inputs?.[Math.min((rowIndex + 1) * days.length + dayIndex, rows.length * days.length - 1)]?.focus(); }
+                        if (event.key === "Enter") { event.preventDefault(); const inputs = event.currentTarget.closest("tbody")?.querySelectorAll<HTMLInputElement>(":scope > tr > td > input"); inputs?.[Math.min((rowIndex + 1) * days.length + dayIndex, rows.length * days.length - 1)]?.focus(); }
                      }} /></td>;
                   })}</tr>)}</tbody></table></div>{!rows.length && <p className={styles.loading}>No centres match your filter.</p>}<footer className={styles.sheetFooter}><span>{rows.length} rows · {days.length} days · Tab moves right, Enter moves down</span><span>Changes stay in this page across months until saved.</span></footer></div> :
-                  <div className={styles.charts}><div className={styles.chartFilters}><div><h2>A clearer view of your growth</h2><p>Compare audiences, follow trends, and see who is gaining ground.</p></div><div className={styles.filters}><label className={styles.field}>Platform<select value={selectedPlatform?.id || ""} onChange={(event) => setPlatform(event.target.value)}>{data.platforms.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><MarketingDatePicker label="Daily snapshot" min={days[0]} max={days[days.length - 1]} value={date} start={date} end={date} entries={effectiveEntries} loadedMonth={month} centreIds={data.centres.filter((centre) => !excludedCentres.has(centre.id)).map((centre) => centre.id)} platformId={selectedPlatform?.id || ""} platformName={selectedPlatform?.name || "Platform"} onChange={setDate} /></div></div>{draftCount > 0 && <p className={styles.previewNote}>Preview includes unsaved entries. Save changes before sharing your charts.{invalidCount > 0 ? " Invalid cells are excluded from the preview." : ""}</p>}<MarketingCharts centres={data.centres} platforms={data.platforms} entries={effectiveEntries} platform={selectedPlatform} days={days} date={date} monthLabel={monthLabel} excluded={excludedCentres} onToggle={(id, checked) => setExcludedCentres((previous) => {
+                  <div className={styles.charts}><div className={styles.chartFilters}><div><h2>A clearer view of your growth</h2><p>Compare audiences, follow trends, and see who is gaining ground.</p></div><div className={styles.filters}><label className={styles.field}>Platform<select value={selectedPlatform?.id || ""} onChange={(event) => setPlatform(event.target.value)}>{data.platforms.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><MarketingDatePicker label="Daily snapshot" min={days[0]} max={days[days.length - 1]} value={date} start={date} end={date} entries={effectiveEntries} loadedMonth={month} centreIds={data.centres.filter((centre) => !excludedCentres.has(centre.id)).map((centre) => centre.id)} platformId={selectedPlatform?.id || ""} platformName={selectedPlatform?.name || "Platform"} onChange={setDate} /></div></div>{draftCount > 0 && <p className={styles.previewNote}>Preview includes unsaved entries. Save changes before sharing your charts.{invalidCount > 0 ? " Invalid cells are excluded from the preview." : ""}</p>}<MarketingCharts closures={data.closures} centres={data.centres} platforms={data.platforms} entries={effectiveEntries} platform={selectedPlatform} days={days} date={date} monthLabel={monthLabel} excluded={excludedCentres} onToggle={(id, checked) => setExcludedCentres((previous) => {
                      const next = new Set(previous);
                      if (checked) next.delete(id); else next.add(id);
                      return next;

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { erpJsonError } from "@/lib/erp";
 import { getErpPermissions, requireErpPermission } from "@/lib/erpAuth";
-import { dateRangeDays, monthDays, previousDate, parseProfileLink, validateChanges, type MarketingEntry, type MarketingProfileLink } from "@/lib/marketingMetrics";
+import { closureOn, dateRangeDays, monthDays, overlappingClosure, previousDate, parseProfileLink, validateChanges, validateClosure, type MarketingClosure, type MarketingEntry, type MarketingProfileLink } from "@/lib/marketingMetrics";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { validatePlatformLogo } from "@/lib/marketingLogo";
 
@@ -14,6 +14,20 @@ function databaseError(error: { code?: string }) {
    if (error.code === "23505") return new Error("That name already exists. Choose another name.");
    if (["42P01", "42703", "PGRST204", "PGRST205", "PGRST202", "42883"].includes(error.code || "")) return new Error("Marketing setup is required. Run supabase/marketing_metrics_schema.sql in the Supabase SQL editor.");
    return new Error("Could not update marketing data. Please retry; your edits are still available.");
+}
+
+const MISSING = ["42P01", "42703", "PGRST204", "PGRST205", "PGRST202", "42883"];
+const CLOSURE_COLUMNS = "id, centre_id, platform_id, closed_on, reopened_on, reason, note";
+const CLOSURE_SETUP = "Closed channels need a one-time setup. Run supabase/marketing_closures.sql in the Supabase SQL editor.";
+
+/** Every closed period (a small table). `ready` is false until marketing_closures.sql has been run. */
+async function loadClosures(): Promise<{ closures: MarketingClosure[]; ready: boolean }> {
+   const result = await supabaseAdmin.from("marketing_closures").select(CLOSURE_COLUMNS).order("closed_on").order("id");
+   if (result.error) {
+      if (MISSING.includes(result.error.code || "")) return { closures: [], ready: false };
+      throw databaseError(result.error);
+   }
+   return { closures: result.data || [], ready: true };
 }
 
 export async function GET(req: Request) {
@@ -49,7 +63,8 @@ export async function GET(req: Request) {
          profileLinks.push(...result.data);
          if (result.data.length < 1000) break;
       }
-      return NextResponse.json({ centres: centres.data, platforms: platforms.data, entries, profileLinks, canManage: permissions.marketing.includes("manage") });
+      const { closures, ready } = await loadClosures();
+      return NextResponse.json({ centres: centres.data, platforms: platforms.data, entries, profileLinks, closures, closuresReady: ready, canManage: permissions.marketing.includes("manage") });
    } catch (error) { return failure(error); }
 }
 
@@ -67,8 +82,37 @@ export async function POST(req: Request) {
          if (error) throw databaseError(error);
          return NextResponse.json({ profileLink: data });
       }
+      if (body?.action === "closure") {
+         const closure = validateClosure(body);
+         const { closures, ready } = await loadClosures();
+         if (!ready) throw new Error(CLOSURE_SETUP);
+         if (closure.id && !closures.some((item) => item.id === closure.id)) throw new Error("That closed period no longer exists. Reload the page.");
+         if (overlappingClosure(closures, closure)) throw new Error("This overlaps another closed period of the same channel. Change that period instead.");
+         // Counts recorded while the channel was closed would contradict it.
+         let counts = supabaseAdmin.from("marketing_entries").select("entry_date")
+            .eq("centre_id", closure.centre_id).eq("platform_id", closure.platform_id).gte("entry_date", closure.closed_on);
+         if (closure.reopened_on) counts = counts.lt("entry_date", closure.reopened_on);
+         const found = await counts.order("entry_date").limit(1);
+         if (found.error) throw databaseError(found.error);
+         if (found.data?.length) throw new Error(`A count is recorded on ${found.data[0].entry_date}, while the channel would be closed. Clear the counts from that date in the table first, or choose a later closing date.`);
+         const { id, ...fields } = closure;
+         const query = id ? supabaseAdmin.from("marketing_closures").update({ ...fields, updated_by: user.id }).eq("id", id)
+            : supabaseAdmin.from("marketing_closures").insert({ ...fields, updated_by: user.id });
+         const { data, error } = await query.select(CLOSURE_COLUMNS).single();
+         if (error) throw error.code === "23P01" ? new Error("This overlaps another closed period of the same channel. Change that period instead.") : databaseError(error);
+         return NextResponse.json({ closure: data });
+      }
+      if (body?.action === "deleteClosure") {
+         if (typeof body.id !== "string" || !/^[0-9a-f-]{36}$/i.test(body.id)) throw new Error("Choose a valid closed period.");
+         const { error } = await supabaseAdmin.from("marketing_closures").delete().eq("id", body.id);
+         if (error) throw MISSING.includes(error.code || "") ? new Error(CLOSURE_SETUP) : databaseError(error);
+         return NextResponse.json({ ok: true });
+      }
       if (body?.action === "saveEntries") {
          const changes = validateChanges(body.changes);
+         const { closures } = await loadClosures();
+         const blocked = changes.find((item) => item.subscribers !== null && closureOn(closures, item.centre_id, item.platform_id, item.entry_date));
+         if (blocked) throw new Error(`Nothing saved. ${blocked.entry_date} falls in a closed period for that channel; reopen it from an earlier date or clear that cell.`);
          const { error } = await supabaseAdmin.rpc("save_marketing_entries", { changes, actor: user.id });
          if (error) throw databaseError(error);
          return NextResponse.json({ ok: true });

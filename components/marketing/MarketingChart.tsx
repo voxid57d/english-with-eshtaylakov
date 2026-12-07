@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState, type ReactElement, type SVGProps } from "react";
-import { dailyAudienceTotals, dailyChanges, dateRangeDays, growthBetween, growthWithBaseline, platformSeries, previousDate, trendBounds, type MarketingCentre, type MarketingEntry, type MarketingPlatform } from "@/lib/marketingMetrics";
+import { closureOn, currentChannel, dailyAudienceTotals, dailyChanges, dateRangeDays, growthBetween, growthWithBaseline, platformSeries, previousDate, trendBounds, withChannels, type MarketingCentre, type MarketingClosure, type MarketingEntry, type MarketingPlatform } from "@/lib/marketingMetrics";
 import { downloadSvgAsJpg } from "@/lib/chartExport";
 import LineChartInteraction from "./LineChartInteraction";
 import styles from "./marketing.module.css";
@@ -10,6 +10,11 @@ const format = (value: number) => value.toLocaleString("en-US");
 const compactFormatter = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 const compact = (value: number) => compactFormatter.format(value);
 const emptyPlatforms: MarketingPlatform[] = [];
+const emptyClosures: MarketingClosure[] = [];
+const shortDate = (date: string) => new Date(`${date}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+
+/** A dated event drawn as a dashed vertical line on trend charts, such as a channel closing. */
+export type ChartMarker = { date: string; label: string; color: string };
 const weekday = (date: string) => new Date(`${date}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
 const wrap = (text: string, length: number) => text.match(new RegExp(`.{1,${length}}`, "g")) || [text];
 
@@ -21,7 +26,7 @@ export type ChartPresentation = {
    source?: string;
 };
 
-export default function MarketingChart({ kind, centres, entries, platformId, platformName, platformLogo, platforms = emptyPlatforms, days, date, monthLabel, presentation, fitTrend = false, connectGaps = false, dashGaps = false, lookback, period = "month" }: {
+export default function MarketingChart({ kind, centres, entries, platformId, platformName, platformLogo, platforms = emptyPlatforms, days, date, monthLabel, presentation, fitTrend = false, connectGaps = false, dashGaps = false, lookback, period = "month", closures = emptyClosures, markers }: {
    kind: "total" | "daily" | "change" | "trend" | "growth"; centres: MarketingCentre[]; entries: MarketingEntry[];
    platformId: string; platformName: string; days: string[]; date: string; monthLabel: string;
    platformLogo?: string | null; platforms?: MarketingPlatform[];
@@ -30,32 +35,38 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
    dashGaps?: boolean;
    // Days to look back: daily change uses the latest earlier figure; growth starts from the latest figure before the period.
    lookback?: { change: number; baseline: number };
+   // Closed channels: lines break at them, changes and growth never cross them, and closed days aren't "missing".
+   closures?: MarketingClosure[];
+   // Trend markers; by default, this platform's closures and new channels within the period.
+   markers?: ChartMarker[];
 
 }) {
    const svg = useRef<SVGSVGElement>(null);
    const [exporting, setExporting] = useState(false);
    const [error, setError] = useState("");
-   const series = useMemo(() => platformSeries(centres, entries, platformId, days), [centres, entries, platformId, days]);
+   const series = useMemo(() => withChannels(platformSeries(centres, entries, platformId, days), closures, platformId), [centres, entries, platformId, days, closures]);
    const isDaily = kind === "daily" || kind === "total" || kind === "change";
    const changeLookback = lookback?.change ?? 1;
-   const changes = useMemo(() => new Map(dailyChanges(centres, entries, platformId, date, changeLookback).map((centre) => [centre.id, centre])), [centres, entries, platformId, date, changeLookback]);
+   const changes = useMemo(() => new Map(dailyChanges(centres, entries, platformId, date, changeLookback, closures).map((centre) => [centre.id, centre])), [centres, entries, platformId, date, changeLookback, closures]);
    const periodStart = days[0];
    const baselineLength = lookback?.baseline ?? 0;
    const baselineSeries = useMemo(() => periodStart && baselineLength > 0
-      ? new Map(platformSeries(centres, entries, platformId, dateRangeDays(previousDate(periodStart, baselineLength), previousDate(periodStart))).map((centre) => [centre.id, centre.points]))
-      : null, [centres, entries, platformId, periodStart, baselineLength]);
-   const totals = useMemo(() => new Map(dailyAudienceTotals(centres, platforms, entries, date).map((centre) => [centre.id, centre])), [centres, platforms, entries, date]);
+      ? new Map(withChannels(platformSeries(centres, entries, platformId, dateRangeDays(previousDate(periodStart, baselineLength), previousDate(periodStart))), closures, platformId).map((centre) => [centre.id, centre.points]))
+      : null, [centres, entries, platformId, periodStart, baselineLength, closures]);
+   const totals = useMemo(() => new Map(dailyAudienceTotals(centres, platforms, entries, date, closures).map((centre) => [centre.id, centre])), [centres, platforms, entries, date, closures]);
    const chartPlatform = kind === "total" ? "All platforms" : platformName;
    const title = presentation?.title ?? (kind === "total" ? "Total daily audience" : kind === "daily" ? "Daily audience comparison" : kind === "change" ? "Daily audience change" : kind === "trend" ? "Audience over time" : "Monthly audience growth");
    const subtitle = presentation?.subtitle ?? `${chartPlatform} · ${isDaily ? date : monthLabel}${kind === "change" ? ` vs ${previousDate(date)}` : ""}`;
    const rows = series.map((centre) => {
       const baselinePoints = baselineSeries?.get(centre.id);
-      const rawGrowth = baselinePoints ? growthWithBaseline([...baselinePoints, ...centre.points], days[0]) : growthBetween(centre.points);
+      // Growth only follows the channel with the latest count, never across a closure.
+      const rawGrowth = baselinePoints ? growthWithBaseline(currentChannel([...baselinePoints, ...centre.points]), days[0]) : growthBetween(currentChannel(centre.points));
       const firstValue = rawGrowth ? [...(baselinePoints ?? []), ...centre.points].find((point) => point.date === rawGrowth.start)?.value : undefined;
       const growth = rawGrowth && presentation ? { ...rawGrowth, change: Number(rawGrowth.change.toFixed(2)), percent: firstValue !== undefined && firstValue !== null && firstValue > 0 ? rawGrowth.percent : null } : rawGrowth;
-      return { ...centre, growth, since: changes.get(centre.id)?.since ?? null, coverage: totals.get(centre.id), value: kind === "change" ? changes.get(centre.id)?.value ?? null : kind === "total" ? totals.get(centre.id)?.value ?? null : kind === "growth" ? growth?.change ?? null : centre.points.find((point) => point.date === date)?.value ?? null };
+      const closed = (kind === "daily" || kind === "change") && !!closureOn(closures, centre.id, platformId, date);
+      return { ...centre, growth, closed, since: changes.get(centre.id)?.since ?? null, coverage: totals.get(centre.id), value: kind === "change" ? changes.get(centre.id)?.value ?? null : kind === "total" ? totals.get(centre.id)?.value ?? null : kind === "growth" ? growth?.change ?? null : centre.points.find((point) => point.date === date)?.value ?? null };
    }).sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
-   const hasData = kind === "trend" ? series.some((centre) => centre.points.some((point) => point.value !== null)) : rows.some((row) => row.value !== null);
+   const hasData = kind === "trend" ? series.some((centre) => centre.points.some((point) => point.value !== null)) : rows.some((row) => row.value !== null || row.closed);
    const width = 1100;
    const legendHeight = Math.ceil(centres.length / 3) * 68;
    const height = kind === "trend" ? 510 + legendHeight : 190 + Math.max(rows.length, 1) * 80;
@@ -71,6 +82,16 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
    const crossesMonth = days[0]?.slice(0, 7) !== days.at(-1)?.slice(0, 7);
    const tickStep = Math.max(1, Math.ceil((days.length - 1) / (crossesYear ? 7 : 10)));
    const dateTick = (day: string) => crossesYear ? day : crossesMonth ? day.slice(5) : day.slice(-2);
+   const shownMarkers = useMemo(() => {
+      if (kind !== "trend") return [];
+      const list = markers ?? closures.filter((closure) => closure.platform_id === platformId).flatMap((closure) => {
+         const centre = centres.find((item) => item.id === closure.centre_id);
+         if (!centre) return [];
+         return [{ date: closure.closed_on, label: `${centre.name} closed ${shortDate(closure.closed_on)}`, color: centre.color },
+            ...closure.reopened_on ? [{ date: closure.reopened_on, label: `${centre.name} new channel ${shortDate(closure.reopened_on)}`, color: centre.color }] : []];
+      });
+      return list.flatMap((marker) => { const index = days.indexOf(marker.date); return index < 0 ? [] : [{ ...marker, index }]; }).sort((a, b) => a.index - b.index);
+   }, [kind, markers, closures, platformId, centres, days]);
 
    async function exportJpg() {
       if (!svg.current) return;
@@ -97,12 +118,18 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
                {[0, 1, 2, 3, 4].map((tick) => <g key={tick}><line x1={trendLeft} x2="1030" y1={y(min + (max - min) * tick / 4)} y2={y(min + (max - min) * tick / 4)} stroke="#263247" strokeDasharray="4 6" /><text x={trendLeft - 16} y={y(min + (max - min) * tick / 4) + 5} textAnchor="end" fill="#94a3b8" fontSize="13">{tickLabel(min + (max - min) * tick / 4)}</text></g>)}
                <text x={trendLeft} y="137" fill="#94a3b8" fontSize="12">{presentation?.axisLabel ?? "SUBSCRIBERS"}</text>
                {days.map((day, index) => (index === days.length - 1 || (index % tickStep === 0 && days.length - 1 - index >= tickStep / 2)) && <text key={day} x={x(index)} y="451" textAnchor="middle" fill="#94a3b8" fontSize="12">{dateTick(day)}</text>)}
+               {shownMarkers.map((marker, markerIndex) => <g key={`${marker.date}-${marker.label}`}>
+                  <line x1={x(marker.index)} x2={x(marker.index)} y1="150" y2="425" stroke={marker.color} strokeOpacity="0.7" strokeWidth="1.5" strokeDasharray="3 4" />
+                  <text x={x(marker.index) + (x(marker.index) > 840 ? -6 : 6)} y={160 + markerIndex % 4 * 15} textAnchor={x(marker.index) > 840 ? "end" : "start"} fill={marker.color} fontSize="11" fontWeight="600" stroke="#0b1220" strokeWidth="3" paintOrder="stroke">{marker.label}</text>
+               </g>)}
                {series.map((centre, centreIndex) => {
                   let previous = false;
                   let bridge = "";
                   let last = -1;
                   const path = centre.points.map((point, index) => {
                      if (point.value === null) { if (!connectGaps) previous = false; return ""; }
+                     // A new channel never joins the old one's line.
+                     if (last >= 0 && centre.points[last].channel !== point.channel) { previous = true; last = index; return `M${x(index)},${y(point.value)}`; }
                      if (dashGaps && last >= 0 && index - last > 1) { bridge += `M${x(last)},${y(centre.points[last].value!)} L${x(index)},${y(point.value)} `; previous = false; }
                      const part = `${previous ? "L" : "M"}${x(index)},${y(point.value)}`;
                      previous = true; last = index; return part;
@@ -121,8 +148,8 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
                   <text x="52" y={150 + index * 80} fill="#e2e8f0" fontSize="14">{wrap(row.name, 26).map((line, lineIndex) => <tspan key={lineIndex} x="52" dy={lineIndex ? 16 : 0}>{line}</tspan>)}</text>
                   <rect x="285" y={134 + index * 80} width="610" height="27" rx="6" fill="#131e30" />
                   {row.value !== null && <rect x={Math.min(bx(0), bx(row.value))} y={134 + index * 80} width={Math.max(2, Math.abs(bx(row.value) - bx(0)))} height="27" rx="5" fill={row.color}><title>{`${row.name}: ${format(row.value)}`}</title></rect>}
-                  <text x="1048" y={153 + index * 80} textAnchor="end" fill={row.value === null ? "#64748b" : "#f8fafc"} fontSize="17" fontWeight="600">{row.value === null ? "No data" : `${(kind === "growth" || kind === "change") && row.value > 0 ? "+" : ""}${format(row.value)}`}</text>
-                  {kind === "total" && row.coverage && <text x="285" y={182 + index * 80} fill={row.coverage.recordedPlatforms < row.coverage.totalPlatforms ? "#fbbf24" : "#94a3b8"} fontSize="12">{row.coverage.recordedPlatforms} / {row.coverage.totalPlatforms} platforms recorded{row.value !== null && row.coverage.recordedPlatforms < row.coverage.totalPlatforms ? " · Partial total" : ""}</text>}
+                  <text x="1048" y={153 + index * 80} textAnchor="end" fill={row.value === null ? "#64748b" : "#f8fafc"} fontSize="17" fontWeight="600">{row.value === null ? row.closed ? "Closed" : "No data" : `${(kind === "growth" || kind === "change") && row.value > 0 ? "+" : ""}${format(row.value)}`}</text>
+                  {kind === "total" && row.coverage && <text x="285" y={182 + index * 80} fill={row.coverage.recordedPlatforms < row.coverage.totalPlatforms ? "#fbbf24" : "#94a3b8"} fontSize="12">{row.coverage.recordedPlatforms} / {row.coverage.totalPlatforms} platforms recorded{row.coverage.closedPlatforms ? ` · ${row.coverage.closedPlatforms} closed` : ""}{row.value !== null && row.coverage.recordedPlatforms < row.coverage.totalPlatforms ? " · Partial total" : ""}</text>}
                   {kind === "change" && lookback && row.since && <text x="285" y={182 + index * 80} fill="#94a3b8" fontSize="12">vs {weekday(row.since)} {row.since.slice(5)}{row.since !== previousDate(date) ? ` · ${Math.round((Date.parse(date) - Date.parse(row.since)) / 86400000)} days earlier` : ""}</text>}
                   {kind === "growth" && row.growth && <text x="285" y={182 + index * 80} fill="#94a3b8" fontSize="12">{row.growth.start.slice(5)} → {row.growth.end.slice(5)} · {row.growth.percent === null ? (presentation ? "% unavailable (non-positive baseline)" : "% unavailable (starts at zero)") : `${row.growth.percent > 0 ? "+" : ""}${row.growth.percent.toFixed(2)}%`}</text>}
                </g>)}

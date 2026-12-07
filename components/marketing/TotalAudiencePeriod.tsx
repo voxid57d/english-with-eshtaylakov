@@ -4,8 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import CalendarInput from "@/components/ui/CalendarInput";
 import { getSupabaseAccessToken } from "@/lib/getSupabaseAccessToken";
 import { totalAudienceSeries } from "@/lib/marketingInsights";
-import { dateRangeDays, previousDate, type MarketingCentre, type MarketingEntry, type MarketingPlatform } from "@/lib/marketingMetrics";
-import MarketingChart from "./MarketingChart";
+import { dateRangeDays, previousDate, type MarketingCentre, type MarketingClosure, type MarketingEntry, type MarketingPlatform } from "@/lib/marketingMetrics";
+import MarketingChart, { type ChartMarker } from "./MarketingChart";
 import styles from "./marketing.module.css";
 
 type Preset = "month" | "3" | "6" | "12" | "custom";
@@ -15,6 +15,8 @@ const PRESETS: { value: Preset; label: string }[] = [
 ];
 const MAX_DAYS = 731;
 const TOTAL = "total-audience";
+const noClosures: MarketingClosure[] = [];
+const shortDate = (date: string) => new Date(`${date}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 
 /** First day of the month `count` months before `month` (YYYY-MM). */
 function monthsBefore(month: string, count: number) {
@@ -23,9 +25,11 @@ function monthsBefore(month: string, count: number) {
    return `${Math.floor(index / 12)}-${String(index % 12 + 1).padStart(2, "0")}-01`;
 }
 
-export default function TotalAudiencePeriod({ centres, platforms, entries, days, monthLabel }: {
-   centres: MarketingCentre[]; platforms: MarketingPlatform[]; entries: MarketingEntry[]; days: string[]; monthLabel: string;
+export default function TotalAudiencePeriod({ centres, platforms, entries, days, monthLabel, closures = noClosures }: {
+   centres: MarketingCentre[]; platforms: MarketingPlatform[]; entries: MarketingEntry[]; days: string[]; monthLabel: string; closures?: MarketingClosure[];
 }) {
+   // "loss": a closed channel's audience drops out of the total. "likeForLike": only channels open the whole period.
+   const [closedMode, setClosedMode] = useState<"loss" | "likeForLike">("loss");
    const month = days[0].slice(0, 7);
    const [choice, setChoice] = useState<{ month: string; preset: Preset; start: string; end: string }>({ month: "", preset: "month", start: "", end: "" });
    // The choice belongs to the month it was made in; switching the page's month resets it to that month.
@@ -62,7 +66,15 @@ export default function TotalAudiencePeriod({ centres, platforms, entries, days,
    const periodEntries = useMemo(() => !needsRange || rangeData.key !== rangeKey ? entries
       : [...rangeData.entries.filter((entry) => entry.entry_date < previousDate(days[0], 7) || entry.entry_date > days[days.length - 1]), ...entries], [needsRange, rangeData, rangeKey, entries, days]);
    const periodDays = useMemo(() => start <= end && !tooLong ? dateRangeDays(start, end) : [], [start, end, tooLong]);
-   const series = useMemo(() => periodDays.length ? totalAudienceSeries(centres, platforms.map((platform) => platform.id), periodEntries, periodDays) : [], [centres, platforms, periodEntries, periodDays]);
+   const series = useMemo(() => periodDays.length ? totalAudienceSeries(centres, platforms.map((platform) => platform.id), periodEntries, periodDays, closures, closedMode === "likeForLike") : [], [centres, platforms, periodEntries, periodDays, closures, closedMode]);
+   const periodClosures = useMemo(() => !periodDays.length ? [] : closures.filter((closure) => centres.some((centre) => centre.id === closure.centre_id)
+      && ((closure.closed_on >= periodDays[0] && closure.closed_on <= periodDays[periodDays.length - 1]) || (!!closure.reopened_on && closure.reopened_on >= periodDays[0] && closure.reopened_on <= periodDays[periodDays.length - 1]))), [closures, centres, periodDays]);
+   const markers = useMemo<ChartMarker[]>(() => periodClosures.flatMap((closure) => {
+      const centre = centres.find((item) => item.id === closure.centre_id)!;
+      const platform = platforms.find((item) => item.id === closure.platform_id)?.name ?? "Platform";
+      return [{ date: closure.closed_on, label: `${centre.name} · ${platform} closed`, color: centre.color },
+         ...closure.reopened_on ? [{ date: closure.reopened_on, label: `${centre.name} · new ${platform}`, color: centre.color }] : []];
+   }), [periodClosures, centres, platforms]);
    // The shared chart draws one "platform"; feed it the daily totals as that platform's counts.
    const totals = useMemo(() => series.flatMap((centre) => centre.points.flatMap((point) => point.value === null ? [] : [{ centre_id: centre.id, platform_id: TOTAL, entry_date: point.date, subscribers: point.value }])), [series]);
    const periodLabel = preset === "month" ? monthLabel : `${start} → ${end}`;
@@ -76,6 +88,9 @@ export default function TotalAudiencePeriod({ centres, platforms, entries, days,
       <div className={styles.chartFilters}>
          <div><h2>Total audience over a period</h2><p>All platforms added together for each learning centre, day by day. A platform not counted on a day keeps its last count, so skipped days don’t dip the line.</p></div>
          <div className={styles.filters}>
+            {(periodClosures.length > 0 || closedMode !== "loss") && <label className={styles.field}>Closed channels<select value={closedMode} onChange={(event) => setClosedMode(event.target.value as typeof closedMode)}>
+               <option value="loss">Count as a loss</option><option value="likeForLike">Leave out (like for like)</option>
+            </select></label>}
             <label className={styles.field}>Period<select value={preset} onChange={(event) => choose({ preset: event.target.value as Preset })}>{PRESETS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
             {preset === "custom" && <>
                <label className={styles.field}>From<CalendarInput aria-label="Total audience period start" type="date" min="1900-01-01" max={end} value={start} onChange={(event) => { if (event.target.value) choose({ start: event.target.value }); }} /></label>
@@ -83,18 +98,19 @@ export default function TotalAudiencePeriod({ centres, platforms, entries, days,
             </>}
          </div>
       </div>
+      {periodClosures.length > 0 && <p className={styles.chartHint}>Closed in this period: {periodClosures.map((closure) => `${centres.find((item) => item.id === closure.centre_id)!.name} · ${platforms.find((item) => item.id === closure.platform_id)?.name ?? "Platform"} (closed ${shortDate(closure.closed_on)}${closure.reopened_on ? `, new channel ${shortDate(closure.reopened_on)}` : ""})`).join("; ")}.</p>}
       {start > end ? <p className={styles.error} role="alert">The start date must be on or before the end date.</p>
          : tooLong ? <p className={styles.error} role="alert">Choose a period of at most two years.</p>
          : rangeLoading ? <p className={styles.loading} role="status">Loading this period…</p>
          : rangeError ? <p className={styles.error} role="alert">{rangeError} <button onClick={() => setRetry((value) => value + 1)}>Retry</button></p>
          : <>
-            <MarketingChart kind="trend" centres={centres} entries={totals} platformId={TOTAL} platformName="All platforms" days={periodDays} date={end} monthLabel={periodLabel} period="range" fitTrend connectGaps
+            <MarketingChart kind="trend" centres={centres} entries={totals} platformId={TOTAL} platformName="All platforms" days={periodDays} date={end} monthLabel={periodLabel} period="range" fitTrend connectGaps markers={closedMode === "loss" ? markers : []}
                presentation={{ source: "MARKETING METRICS", title: "Total audience over time", subtitle: `All platforms · ${periodLabel}`, toolbar: "TOTAL AUDIENCE / OVER TIME", axisLabel: "TOTAL SUBSCRIBERS",
-                  footer: "Sum of every platform’s latest count; platforms with no count yet are left out", filename: `marketing-total-audience-${filePeriod}.jpg`,
+                  footer: closedMode === "loss" ? "Sum of every platform’s latest count; platforms with no count yet are left out; closed channels drop out" : "Like for like: only channels open for the whole period", filename: `marketing-total-audience-${filePeriod}.jpg`,
                   emptyMessage: `Add subscriber counts for the selected learning centres between ${start} and ${end}.` }} />
             <MarketingChart kind="growth" centres={centres} entries={totals} platformId={TOTAL} platformName="All platforms" days={periodDays} date={end} monthLabel={periodLabel}
                presentation={{ source: "MARKETING METRICS", title: "Total audience growth", subtitle: `All platforms · ${periodLabel}`, toolbar: "TOTAL AUDIENCE / GROWTH", axisLabel: "TOTAL SUBSCRIBERS",
-                  footer: "First to last day with a total in the period, per centre", filename: `marketing-total-growth-${filePeriod}.jpg`,
+                  footer: closedMode === "loss" ? "First to last day with a total in the period, per centre; closed channels count as a loss" : "First to last day with a total; only channels open for the whole period", filename: `marketing-total-growth-${filePeriod}.jpg`,
                   emptyMessage: "Record counts on at least two days in this period to compare growth." }} />
          </>}
    </>;

@@ -3,7 +3,11 @@ export type MarketingPlatform = { id: string; name: string; logo_data_url?: stri
 export type MarketingProfileLink = { centre_id: string; platform_id: string; url: string };
 export type MarketingEntry = { centre_id: string; platform_id: string; entry_date: string; subscribers: number };
 export type MarketingChange = Omit<MarketingEntry, "subscribers"> & { subscribers: number | null };
-export type MarketingData = { centres: MarketingCentre[]; platforms: MarketingPlatform[]; entries: MarketingEntry[]; profileLinks: MarketingProfileLink[]; canManage: boolean };
+export type ClosureReason = "banned" | "deleted" | "other";
+/** A channel that stopped existing from `closed_on`; a new channel on the same platform may start on `reopened_on`. */
+export type MarketingClosure = { id: string; centre_id: string; platform_id: string; closed_on: string; reopened_on: string | null; reason: ClosureReason; note: string };
+export type MarketingData = { centres: MarketingCentre[]; platforms: MarketingPlatform[]; entries: MarketingEntry[]; profileLinks: MarketingProfileLink[]; closures: MarketingClosure[]; closuresReady: boolean; canManage: boolean };
+export const CLOSURE_REASONS: Record<ClosureReason, string> = { banned: "Banned", deleted: "Deleted", other: "Other" };
 
 export function parseProfileLink(value: unknown): string {
    if (typeof value !== "string" || !value.trim() || value.length > 2048 || /\s/.test(value.trim())) throw new Error("Enter a valid social profile link.");
@@ -46,11 +50,12 @@ export function previousDate(date: string, days = 1) {
 }
 
 // Compare with the latest earlier recording at most `lookback` days back (1 = previous calendar day only).
-// Never substitutes zero; `since` names the date compared against.
-export function dailyChanges(centres: MarketingCentre[], entries: MarketingEntry[], platformId: string, date: string, lookback = 1) {
-   return platformSeries(centres, entries, platformId, dateRangeDays(previousDate(date, Math.max(1, lookback)), date)).map((centre) => {
+// Never substitutes zero; `since` names the date compared against. Never compares across a channel closure.
+export function dailyChanges(centres: MarketingCentre[], entries: MarketingEntry[], platformId: string, date: string, lookback = 1, closures: MarketingClosure[] = []) {
+   return withChannels(platformSeries(centres, entries, platformId, dateRangeDays(previousDate(date, Math.max(1, lookback)), date)), closures, platformId).map((centre) => {
       const current = centre.points[centre.points.length - 1].value;
-      const previous = centre.points.slice(0, -1).reverse().find((point) => point.value !== null);
+      const channel = centre.points[centre.points.length - 1].channel;
+      const previous = centre.points.slice(0, -1).reverse().find((point) => point.value !== null && point.channel === channel);
       return { ...centre, since: previous?.date ?? null, value: previous?.value == null || current === null ? null : Number((current - previous.value).toFixed(2)) };
    });
 }
@@ -112,7 +117,67 @@ export function growthWithBaseline(points: { date: string; value: number | null 
    return growthBetween(baseline ? [baseline, ...period] : period);
 }
 
-export function dailyAudienceTotals(centres: MarketingCentre[], platforms: MarketingPlatform[], entries: MarketingEntry[], date: string) {
+// ── Closed channels ─────────────────────────────────────────────────────────────
+
+function isoDate(value: unknown) {
+   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+   try { return monthDays(value.slice(0, 7)).includes(value); } catch { return false; }
+}
+
+/** The closure covering `date` for one centre's platform, if that channel was closed then. */
+export function closureOn(closures: MarketingClosure[], centreId: string, platformId: string, date: string) {
+   return closures.find((closure) => closure.centre_id === centreId && closure.platform_id === platformId && closure.closed_on <= date && (!closure.reopened_on || date < closure.reopened_on));
+}
+
+/** Which channel a date belongs to: every closure and reopening starts a new one, so counts are never compared across them. */
+export function channelIndex(closures: MarketingClosure[], centreId: string, platformId: string, date: string) {
+   let index = 0;
+   for (const closure of closures) {
+      if (closure.centre_id !== centreId || closure.platform_id !== platformId) continue;
+      if (closure.closed_on <= date) index++;
+      if (closure.reopened_on && closure.reopened_on <= date) index++;
+   }
+   return index;
+}
+
+export type ChannelPoint = { date: string; value: number | null; channel: number; closed: boolean };
+
+/** Tag each point with its channel and whether the channel was closed that day. */
+export function withChannels<T extends { id: string; points: { date: string; value: number | null }[] }>(series: T[], closures: MarketingClosure[], platformId: string): (Omit<T, "points"> & { points: ChannelPoint[] })[] {
+   return series.map((centre) => ({ ...centre, points: centre.points.map((point) => ({ ...point,
+      channel: closures.length ? channelIndex(closures, centre.id, platformId, point.date) : 0,
+      closed: closures.length ? !!closureOn(closures, centre.id, platformId, point.date) : false,
+   })) }));
+}
+
+/** Keep only the points of the channel that has the latest count, so growth never spans a closure. */
+export function currentChannel<T extends { value: number | null; channel?: number }>(points: T[]): T[] {
+   const last = [...points].reverse().find((point) => point.value !== null);
+   return last?.channel === undefined ? points : points.filter((point) => point.channel === last.channel);
+}
+
+export function validateClosure(value: unknown) {
+   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+   const body = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+   if (body.id !== undefined && (typeof body.id !== "string" || !uuid.test(body.id))) throw new Error("Choose a valid closed period.");
+   if (typeof body.centre_id !== "string" || typeof body.platform_id !== "string" || !uuid.test(body.centre_id) || !uuid.test(body.platform_id)) throw new Error("Choose a valid centre and platform.");
+   if (!isoDate(body.closed_on)) throw new Error("Choose the date the channel closed.");
+   const reopened = body.reopened_on ?? null;
+   if (reopened !== null && !isoDate(reopened)) throw new Error("Choose a valid date for the new channel.");
+   if (reopened !== null && (reopened as string) <= (body.closed_on as string)) throw new Error("The new channel must start after the closing date.");
+   if (typeof body.reason !== "string" || !Object.hasOwn(CLOSURE_REASONS, body.reason)) throw new Error("Choose why the channel closed.");
+   const note = body.note === undefined ? "" : body.note;
+   if (typeof note !== "string" || note.trim().length > 200) throw new Error("Keep the note within 200 characters.");
+   return { ...(body.id ? { id: body.id as string } : {}), centre_id: body.centre_id, platform_id: body.platform_id, closed_on: body.closed_on as string, reopened_on: reopened as string | null, reason: body.reason as ClosureReason, note: note.trim() };
+}
+
+/** Another closed period of the same channel that overlaps this one. */
+export function overlappingClosure(closures: MarketingClosure[], candidate: Omit<MarketingClosure, "id" | "reason" | "note"> & { id?: string }) {
+   return closures.find((closure) => closure.id !== candidate.id && closure.centre_id === candidate.centre_id && closure.platform_id === candidate.platform_id
+      && (!closure.reopened_on || candidate.closed_on < closure.reopened_on) && (!candidate.reopened_on || closure.closed_on < candidate.reopened_on));
+}
+
+export function dailyAudienceTotals(centres: MarketingCentre[], platforms: MarketingPlatform[], entries: MarketingEntry[], date: string, closures: MarketingClosure[] = []) {
    const platformIds = new Set(platforms.map((platform) => platform.id));
    const observations = new Map<string, Map<string, number>>();
    for (const entry of entries) {
@@ -123,11 +188,14 @@ export function dailyAudienceTotals(centres: MarketingCentre[], platforms: Marke
    }
    return centres.map((centre) => {
       const values = observations.get(centre.id);
+      // A closed channel has nothing to record, so it doesn't make the total partial.
+      const closedPlatforms = closures.length ? platforms.filter((platform) => closureOn(closures, centre.id, platform.id, date)).length : 0;
       return {
          ...centre,
          value: values?.size ? [...values.values()].reduce((sum, count) => sum + count, 0) : null,
          recordedPlatforms: values?.size || 0,
-         totalPlatforms: platformIds.size,
+         totalPlatforms: platformIds.size - closedPlatforms,
+         closedPlatforms,
       };
    });
 }

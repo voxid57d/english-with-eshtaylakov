@@ -64,6 +64,7 @@
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 15px; }
 .chips button { display: flex; align-items: center; border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; font-size: 11px; text-align: left; overflow-wrap: anywhere; max-width: 100%; }
 .platformProfile { display: flex; align-items: center; gap: 5px; }
+.platformCell { display: flex; align-items: center; gap: 4px; }
 .platformName { color: inherit; text-align: left; overflow-wrap: anywhere; min-width: 0; }
 .platformName:hover { color: #10b981; text-decoration: underline; text-underline-offset: 3px; }
 .platformName:focus-visible { outline: 2px solid #34d399; outline-offset: 3px; }
@@ -75,6 +76,20 @@
 .linkDialog .error { color: #fb7185; margin: 14px 0; }
 .table .linkDialog input { width: 100%; height: auto; min-height: 41px; text-align: left; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); font-size: 13px; }
 .dialogActions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
+.closedBadge { flex-shrink: 0; color: #fb7185; padding: 3px; font-size: 13px; font-weight: 700; border-radius: 4px; background: #fb718526; }
+.closedBadge:hover { background: #fb718520; }
+.linkDialog h3 { font-size: 14px; font-weight: 600; margin-top: 4px; }
+.linkDialog p:has(+ .field), .linkDialog h3 + p { margin: 6px 0 16px; font-size: 12px; line-height: 1.6; }
+.linkDialog form > .field { margin-bottom: 14px; }
+.linkDialog .field select { width: 100%; }
+.closureList { list-style: none; margin: 0 0 22px; padding: 0; display: grid; gap: 8px; }
+.closureList li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; font-size: 12px; }
+.closureList strong { font-weight: 600; }
+.closureList small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
+.closureList button { flex-shrink: 0; font-size: 11px; padding: 6px 10px; }
+.deleteButton { color: #fb7185; border: 1px solid #fb718566; border-radius: 8px; }
+.table td.closedCell { background: repeating-linear-gradient(135deg, #fb71850d 0 6px, transparent 6px 12px); }
+.table td.closedCell input::placeholder { color: #fb718599; font-size: 10px; letter-spacing: .04em; }
 .error, .notice, .previewNote { padding: 13px 16px; border-radius: 9px; font-size: 13px; margin-bottom: 16px; line-height: 1.6; }
 .error { color: #fda4af; background: #fb718515; border: 1px solid #fb718540; }
 .error button { margin-left: 16px; text-decoration: underline; }

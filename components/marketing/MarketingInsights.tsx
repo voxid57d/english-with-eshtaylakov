@@ -4,15 +4,18 @@ import { useEffect, useMemo, useState } from "react";
 import { getSupabaseAccessToken } from "@/lib/getSupabaseAccessToken";
 import { dateRangeDays, previousDate } from "@/lib/marketingMetrics";
 import { audienceShareSeries, comparisonGrowth, competitorGapSeries, momentumSeries } from "@/lib/marketingInsights";
-import type { MarketingCentre, MarketingEntry, MarketingPlatform } from "@/lib/marketingMetrics";
+import type { MarketingCentre, MarketingClosure, MarketingEntry, MarketingPlatform } from "@/lib/marketingMetrics";
 import { InsightChart, InsightLines, labelLines, signed } from "./MarketingInsightChart";
 import MarketingDatePicker from "./MarketingDatePicker";
 import MarketingChart from "./MarketingChart";
 import styles from "./marketing.module.css";
 
-export default function MarketingInsights({ centres, platforms, entries, platform, days, monthLabel }: {
+const noClosures: MarketingClosure[] = [];
+
+export default function MarketingInsights({ centres, platforms, entries, platform, days, monthLabel, closures = noClosures }: {
    centres: MarketingCentre[]; platforms: MarketingPlatform[]; entries: MarketingEntry[];
    platform: MarketingPlatform; days: string[]; monthLabel: string;
+   closures?: MarketingClosure[];
 }) {
    const [range, setRange] = useState({ month: "", start: "", end: "" });
    const [focusChoice, setFocusChoice] = useState("");
@@ -65,10 +68,10 @@ export default function MarketingInsights({ centres, platforms, entries, platfor
    const competitor = competitors.find((centre) => centre.id === competitorChoice) || competitors[0];
    const focusId = focus?.id || "";
    const competitorId = competitor?.id || "";
-   const growth = useMemo(() => comparisonGrowth(centres, insightEntries, platform.id, start, end).sort((a, b) => (b.percent ?? -Infinity) - (a.percent ?? -Infinity)), [centres, insightEntries, platform.id, start, end]);
-   const heatmap = useMemo(() => platforms.map((item) => ({ ...item, rows: comparisonGrowth(centres, insightEntries, item.id, start, end) })), [centres, insightEntries, platforms, start, end]);
-   const momentum = useMemo(() => momentumSeries(centres, insightEntries, platform.id, trendDays), [centres, insightEntries, platform.id, trendDays]);
-   const shares = useMemo(() => audienceShareSeries(centres, insightEntries, platform.id, trendDays), [centres, insightEntries, platform.id, trendDays]);
+   const growth = useMemo(() => comparisonGrowth(centres, insightEntries, platform.id, start, end, closures).sort((a, b) => (b.percent ?? -Infinity) - (a.percent ?? -Infinity)), [centres, insightEntries, platform.id, start, end, closures]);
+   const heatmap = useMemo(() => platforms.map((item) => ({ ...item, rows: comparisonGrowth(centres, insightEntries, item.id, start, end, closures) })), [centres, insightEntries, platforms, start, end, closures]);
+   const momentum = useMemo(() => momentumSeries(centres, insightEntries, platform.id, trendDays, closures), [centres, insightEntries, platform.id, trendDays, closures]);
+   const shares = useMemo(() => audienceShareSeries(centres, insightEntries, platform.id, trendDays, closures), [centres, insightEntries, platform.id, trendDays, closures]);
    const gap = competitorGapSeries(centres, insightEntries, platform.id, trendDays, focusId, competitorId);
    const values = growth.flatMap((row) => row.percent === null ? [] : [row.percent]);
    const min = Math.min(0, ...values);
@@ -89,7 +92,7 @@ export default function MarketingInsights({ centres, platforms, entries, platfor
          </div>
       </div>
       {rangeLoading ? <p className={styles.loading} role="status">Loading this date range…</p> : rangeError ? <p className={styles.error} role="alert">{rangeError} <button onClick={() => setRetry((value) => value + 1)}>Retry</button></p> : <>
-      <MarketingChart kind="trend" centres={centres} entries={insightEntries} platformId={platform.id} platformName={platform.name} platformLogo={platform.logo_data_url}
+      <MarketingChart kind="trend" centres={centres} entries={insightEntries} closures={closures} platformId={platform.id} platformName={platform.name} platformLogo={platform.logo_data_url}
          days={audienceDays} date={end} monthLabel={`${start} → ${end}`} period="range" fitTrend connectGaps />
       <InsightChart title="Growth rate comparison" subtitle={`${platform.name} · ${start} → ${end}`} toolbar="06 / GROWTH RATE" filename={filename("growth-rate", `${start}-to-${end}`)}
          footer="Same dates for every centre. Growth % = net change / starting count × 100. A zero starting count has no growth %."

@@ -398,6 +398,10 @@ function routeHarness({ deny = false, dbError = null, allowLinkWrites = false, a
       "@/lib/supabaseAdmin": { supabaseAdmin: {
          rpc: async (name, payload) => { calls.push({ name, payload }); return { error: dbError }; },
          from: (table) => {
+            if (table === "marketing_closures") {
+               const query = { select: () => query, order: () => query, then: (resolve) => resolve({ data: [], error: null }) };
+               return query;
+            }
             if (allowPlatformWrites) {
                const write = (payload) => {
                   calls.push({ table, payload });
@@ -801,4 +805,182 @@ test("total audience period section defaults to the loaded month and draws its t
    assert.match(html, /150/);
    assert.match(html, /marketing-total-audience-2026-09|Export JPG/);
    assert.doesNotMatch(html, /NaN|Infinity|Loading this period/);
+});
+
+// ── Closed channels ─────────────────────────────────────────────────────────────
+const youtube = "00000000-0000-0000-0000-000000000003";
+const closure = (closed_on, reopened_on = null, extra = {}) => ({ id: `closure-${closed_on}`, centre_id, platform_id, closed_on, reopened_on, reason: "banned", note: "", ...extra });
+
+test("closures cover their days, split channels, and reject overlaps and bad input", () => {
+   const closures = [closure("2026-09-10", "2026-09-20")];
+   assert.equal(metrics.closureOn(closures, centre_id, platform_id, "2026-09-09"), undefined);
+   assert.ok(metrics.closureOn(closures, centre_id, platform_id, "2026-09-10"));
+   assert.ok(metrics.closureOn(closures, centre_id, platform_id, "2026-09-19"));
+   assert.equal(metrics.closureOn(closures, centre_id, platform_id, "2026-09-20"), undefined);
+   assert.equal(metrics.closureOn(closures, centre_id, youtube, "2026-09-12"), undefined);
+   assert.equal(["2026-09-09", "2026-09-10", "2026-09-20"].map((date) => metrics.channelIndex(closures, centre_id, platform_id, date)).join(), "0,1,2");
+   assert.ok(metrics.overlappingClosure(closures, { centre_id, platform_id, closed_on: "2026-09-19", reopened_on: null }));
+   assert.equal(metrics.overlappingClosure(closures, { centre_id, platform_id, closed_on: "2026-09-20", reopened_on: null }), undefined);
+   assert.ok(metrics.overlappingClosure([closure("2026-09-25")], { centre_id, platform_id, closed_on: "2026-09-01", reopened_on: "2026-09-26" }));
+   assert.equal(metrics.overlappingClosure(closures, { ...closures[0], reopened_on: "2026-09-25" }), undefined); // Editing itself.
+   const valid = metrics.validateClosure({ centre_id, platform_id, closed_on: "2026-09-10", reason: "deleted", note: "  gone  " });
+   assert.equal(valid.reopened_on, null);
+   assert.equal(valid.note, "gone");
+   for (const body of [{ closed_on: "2026-02-30" }, { closed_on: "2026-13-01" }, { reopened_on: "2026-09-10" }, { reopened_on: "2026-09-01" }, { reason: "hacked" }, { note: "x".repeat(201) }, { centre_id: "nope" }, { id: "bad" }]) {
+      assert.throws(() => metrics.validateClosure({ centre_id, platform_id, closed_on: "2026-09-10", reason: "banned", ...body }));
+   }
+});
+
+test("closed channels drop out of totals, don't make them partial, and a new channel starts fresh", () => {
+   const platforms = [{ id: platform_id, name: "Telegram" }, { id: youtube, name: "YouTube" }];
+   const closures = [{ ...closure("2026-09-05", "2026-09-08"), platform_id: youtube }];
+   const entries = [change(100, "2026-09-01"), { ...change(50, "2026-09-02"), platform_id: youtube }, change(110, "2026-09-06"), { ...change(4, "2026-09-09"), platform_id: youtube }];
+   const totals = metrics.dailyAudienceTotals([{ id: centre_id, name: "A", color: "#10b981" }], platforms, entries, "2026-09-06", closures)[0];
+   assert.equal(totals.value, 110);
+   assert.equal(totals.totalPlatforms, 1);
+   assert.equal(totals.closedPlatforms, 1);
+   const days = metrics.dateRangeDays("2026-09-01", "2026-09-09");
+   const centres = [{ id: centre_id, name: "A", color: "#10b981" }];
+   const series = insights.totalAudienceSeries(centres, [platform_id, youtube], entries, days, closures);
+   // 150 until YouTube closes, Telegram alone while closed and before the new channel's first count, then 110 + 4.
+   assert.equal(series[0].points.map((point) => point.value).join(), "100,150,150,150,100,110,110,110,114");
+   // Like for like leaves out YouTube, which wasn't open the whole period.
+   const like = insights.totalAudienceSeries(centres, [platform_id, youtube], entries, days, closures, true);
+   assert.equal(like[0].points.map((point) => point.value ?? "").join(), "100,100,100,100,100,110,,,"); // Its line stops after Telegram's last count.
+   // A period inside the new channel's life keeps it.
+   const later = insights.totalAudienceSeries(centres, [platform_id, youtube], entries, ["2026-09-09"], closures, true);
+   assert.equal(later[0].points[0].value, 114);
+});
+
+test("changes, growth and comparisons never cross a closure", () => {
+   const centres = [{ id: centre_id, name: "A", color: "#10b981" }];
+   const closures = [closure("2026-09-05", "2026-09-08")];
+   const entries = [change(5000, "2026-09-03"), change(5100, "2026-09-04"), change(10, "2026-09-08"), change(25, "2026-09-10")];
+   assert.equal(metrics.dailyChanges(centres, entries, platform_id, "2026-09-08", 7, closures)[0].value, null);
+   assert.equal(metrics.dailyChanges(centres, entries, platform_id, "2026-09-08", 7)[0].value, -5090);
+   assert.equal(metrics.dailyChanges(centres, entries, platform_id, "2026-09-10", 7, closures)[0].value, 15);
+   const points = metrics.withChannels(metrics.platformSeries(centres, entries, platform_id, monthDays("2026-09")), closures, platform_id)[0].points;
+   assert.equal(metrics.growthBetween(metrics.currentChannel(points)).change, 15);
+   assert.equal(insights.comparisonGrowth(centres, entries, platform_id, "2026-09-03", "2026-09-10", closures)[0].change, null);
+   assert.equal(insights.comparisonGrowth(centres, entries, platform_id, "2026-09-08", "2026-09-10", closures)[0].change, 15);
+   assert.equal(insights.momentumSeries(centres, entries, platform_id, ["2026-09-10"], [closure("2026-09-04", "2026-09-06")])[0].points[0].value, null);
+   const share = insights.audienceShareSeries([...centres, { id: "b", name: "B", color: "#6366f1" }], [...entries, { ...change(30, "2026-09-06"), centre_id: "b" }], platform_id, ["2026-09-06"], closures);
+   assert.equal(share[0].points[0].value, 0);
+   assert.equal(share[1].points[0].value, 100);
+});
+
+test("charts break lines at closures, mark them, and label closed days", () => {
+   const centres = [{ id: centre_id, name: "Visible centre", color: "#10b981" }];
+   const closures = [closure("2026-09-05", "2026-09-08")];
+   const entries = [change(5000, "2026-09-03"), change(5100, "2026-09-04"), change(10, "2026-09-08"), change(25, "2026-09-10")];
+   const props = { centres, entries, platformId: platform_id, platformName: "Telegram", days: monthDays("2026-09"), date: "2026-09-06", monthLabel: "September 2026", closures };
+   const trend = renderToStaticMarkup(React.createElement(AudienceChart, { ...props, kind: "trend", fitTrend: true, connectGaps: true }));
+   const line = trend.match(/<path d="([^"]*)" fill="none" stroke="#10b981" stroke-width="3"/)[1];
+   assert.equal((line.match(/M/g) || []).length, 2);
+   assert.match(trend, /Visible centre closed Sep 5/);
+   assert.match(trend, /Visible centre new channel Sep 8/);
+   const daily = renderToStaticMarkup(React.createElement(AudienceChart, { ...props, kind: "daily" }));
+   assert.match(daily, />Closed</);
+   const growth = renderToStaticMarkup(React.createElement(AudienceChart, { ...props, kind: "growth" }));
+   assert.match(growth, /\+15</);
+   const total = renderToStaticMarkup(React.createElement(AudienceChart, { ...props, kind: "total", platformId: "", platforms: [{ id: platform_id, name: "Telegram" }, { id: youtube, name: "YouTube" }],
+      entries: [{ ...change(7, "2026-09-06"), platform_id: youtube }] }));
+   assert.match(total, /1 \/ 1 platforms recorded · 1 closed/);
+   assert.doesNotMatch(total, /· Partial total/);
+});
+
+function closureHarness({ closures = [], found = [], missing = false, writeError = null } = {}) {
+   const calls = [];
+   const route = load("app/api/erp/marketing/route.ts", {
+      "next/server": { NextResponse: { json: (body, options) => ({ body, status: options?.status || 200 }) } },
+      "@/lib/erp": { erpJsonError: (error) => ({ message: error.message, status: error.message === "Forbidden." ? 403 : 400 }) },
+      "@/lib/marketingMetrics": metrics, "@/lib/marketingLogo": logos,
+      "@/lib/erpAuth": { requireErpPermission: async () => ({ user: { id: "actor" }, staff: { role: "admin" } }), getErpPermissions: async () => ({ marketing: ["view", "manage"] }) },
+      "@/lib/supabaseAdmin": { supabaseAdmin: {
+         rpc: async (name, payload) => { calls.push({ name, payload }); return { error: null }; },
+         from: (table) => {
+            const query = {
+               select: () => query, order: () => query, eq: (field, value) => { calls.push({ table, op: "eq", field, value }); return query; },
+               gte: (field, value) => { calls.push({ table, op: "gte", field, value }); return query; },
+               lt: (field, value) => { calls.push({ table, op: "lt", field, value }); return query; },
+               lte: () => query, range: async () => ({ data: [], error: null }),
+               limit: async () => ({ data: found, error: null }),
+               insert: (payload) => { calls.push({ table, op: "insert", payload }); return { select: () => ({ single: async () => ({ data: { id: "new", ...payload }, error: writeError }) }) }; },
+               update: (payload) => { calls.push({ table, op: "update", payload }); return { eq: () => ({ select: () => ({ single: async () => ({ data: payload, error: writeError }) }) }) }; },
+               delete: () => ({ eq: async (field, value) => { calls.push({ table, op: "delete", value }); return { error: null }; } }),
+               then: (resolve) => resolve(table === "marketing_closures" ? missing ? { data: null, error: { code: "42P01" } } : { data: closures, error: null } : { data: [], error: null }),
+            };
+            return query;
+         },
+      } },
+   });
+   return { route, calls };
+}
+
+test("reads include closures and still work before the closures table exists", async () => {
+   const ready = await closureHarness({ closures: [closure("2026-09-10")] }).route.GET({ url: "https://app.test/api/erp/marketing?month=2026-09" });
+   assert.equal(ready.status, 200);
+   assert.equal(ready.body.closures.length, 1);
+   assert.equal(ready.body.closuresReady, true);
+   const missing = await closureHarness({ missing: true }).route.GET({ url: "https://app.test/api/erp/marketing?month=2026-09" });
+   assert.equal(missing.status, 200);
+   assert.equal(missing.body.closures.length, 0);
+   assert.equal(missing.body.closuresReady, false);
+});
+
+test("marking a channel closed checks overlaps and counts in the closed days, and records the actor", async () => {
+   const body = { action: "closure", centre_id, platform_id, closed_on: "2026-09-10", reason: "banned", note: "strike" };
+   const saved = closureHarness();
+   const result = await saved.route.POST({ json: async () => body });
+   assert.equal(result.status, 200);
+   const insert = saved.calls.find((call) => call.op === "insert");
+   assert.equal(insert.payload.updated_by, "actor");
+   assert.equal(insert.payload.reopened_on, null);
+   assert.ok(saved.calls.some((call) => call.table === "marketing_entries" && call.op === "gte" && call.value === "2026-09-10"));
+   assert.ok(!saved.calls.some((call) => call.op === "lt"));
+   const conflict = await closureHarness({ found: [{ entry_date: "2026-09-12" }] }).route.POST({ json: async () => body });
+   assert.equal(conflict.status, 400);
+   assert.match(conflict.body.error, /2026-09-12/);
+   const overlap = await closureHarness({ closures: [closure("2026-09-01")] }).route.POST({ json: async () => body });
+   assert.match(overlap.body.error, /overlaps/);
+   const reopened = closureHarness({ closures: [{ ...closure("2026-09-01"), id: "11111111-1111-1111-1111-111111111111" }] });
+   const update = await reopened.route.POST({ json: async () => ({ ...body, id: "11111111-1111-1111-1111-111111111111", closed_on: "2026-09-01", reopened_on: "2026-09-15" }) });
+   assert.equal(update.status, 200);
+   assert.ok(reopened.calls.some((call) => call.op === "lt" && call.value === "2026-09-15"));
+   assert.ok(reopened.calls.some((call) => call.op === "update"));
+   const notSetUp = await closureHarness({ missing: true }).route.POST({ json: async () => body });
+   assert.match(notSetUp.body.error, /marketing_closures.sql/);
+   const constraint = await closureHarness({ writeError: { code: "23P01" } }).route.POST({ json: async () => body });
+   assert.match(constraint.body.error, /overlaps/);
+   const removed = closureHarness();
+   assert.equal((await removed.route.POST({ json: async () => ({ action: "deleteClosure", id: "11111111-1111-1111-1111-111111111111" }) })).status, 200);
+   assert.ok(removed.calls.some((call) => call.op === "delete"));
+});
+
+test("counts can't be saved on days a channel was closed, but closed cells can be cleared", async () => {
+   const { route, calls } = closureHarness({ closures: [closure("2026-09-10")] });
+   const blocked = await route.POST({ json: async () => ({ action: "saveEntries", changes: [change(100, "2026-09-09"), change(100, "2026-09-12")] }) });
+   assert.equal(blocked.status, 400);
+   assert.match(blocked.body.error, /2026-09-12/);
+   assert.ok(!calls.some((call) => call.name));
+   const cleared = await route.POST({ json: async () => ({ action: "saveEntries", changes: [change(100, "2026-09-09"), change(null, "2026-09-12")] }) });
+   assert.equal(cleared.status, 200);
+});
+
+test("channel status shows a Closed badge only while the channel is closed and hides for viewers without history", () => {
+   const Status = load("components/marketing/ChannelStatus.tsx", {
+      react: React, "react/jsx-runtime": jsxRuntime, "@/components/ui/CalendarInput": { default: SharedPicker }, "@/lib/marketingMetrics": metrics, "./marketing.module.css": { default: {} },
+   }).default;
+   const base = { centreId: centre_id, platformId: platform_id, centreName: "Chilonzor", platformName: "YouTube", today: "2026-09-20", ready: true, onSave: async () => {}, onDelete: async () => {} };
+   const closed = renderToStaticMarkup(React.createElement(Status, { ...base, closures: [closure("2026-09-10", null, { note: "strike" })], asOf: "2026-09-20", canManage: false }));
+   assert.match(closed, /aria-label="Closed: Chilonzor on YouTube"/);
+   assert.match(closed, /Closed since Sep 10, 2026 · Banned · strike/);
+   assert.match(closed, /Still closed/);
+   assert.doesNotMatch(closed, /Mark as closed/);
+   const reopened = renderToStaticMarkup(React.createElement(Status, { ...base, closures: [closure("2026-09-10", "2026-09-15")], asOf: "2026-09-20", canManage: true }));
+   assert.match(reopened, /aria-label="Channel status: Chilonzor on YouTube"/);
+   assert.match(reopened, /New channel from Sep 15, 2026/);
+   assert.match(reopened, /Mark as closed/);
+   assert.equal(renderToStaticMarkup(React.createElement(Status, { ...base, closures: [], asOf: "2026-09-20", canManage: false })), "");
+   assert.match(renderToStaticMarkup(React.createElement(Status, { ...base, closures: [], asOf: "2026-09-20", canManage: true, ready: false })), /marketing_closures.sql/);
 });
