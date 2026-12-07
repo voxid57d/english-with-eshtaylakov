@@ -75,3 +75,53 @@ export function totalAudienceSeries(centres: MarketingCentre[], platformIds: str
       }) };
    });
 }
+
+export type WeeklyGains = {
+   weeks: { start: string; end: string; partial: boolean }[];
+   series: (MarketingCentre & { values: (number | null)[]; platforms: number[] })[];
+};
+
+/**
+ * New subscribers per centre per week (Monday–Sunday) between `start` and `end`.
+ * Each platform's gain is its last count in the week minus its last count before the week
+ * (or its first count in the week when there is none earlier), on the same channel.
+ * A platform not counted in a week adds nothing that week; its growth shows up in the week it is next counted,
+ * so the weeks add up. New platforms and closed channels never count as gains or losses.
+ * A week is partial when the period cuts it or it runs past the latest recorded day. Trailing weeks with no counts are dropped.
+ */
+export function weeklyGains(centres: MarketingCentre[], platformIds: string[], entries: MarketingEntry[], start: string, end: string, closures: MarketingClosure[] = []): WeeklyGains {
+   const allowed = new Set(platformIds);
+   const relevant = entries.filter((entry) => allowed.has(entry.platform_id) && entry.entry_date <= end).sort((a, b) => a.entry_date.localeCompare(b.entry_date));
+   const latest = relevant.filter((entry) => entry.entry_date >= start).at(-1)?.entry_date ?? "";
+   const monday = previousDate(start, (new Date(`${start}T12:00:00Z`).getUTCDay() + 6) % 7);
+   const weeks: WeeklyGains["weeks"] = [];
+   for (let weekStart = monday; weekStart <= end; weekStart = previousDate(weekStart, -7)) {
+      const weekEnd = previousDate(weekStart, -6);
+      weeks.push({ start: weekStart < start ? start : weekStart, end: weekEnd > end ? end : weekEnd, partial: weekStart < start || weekEnd > end || weekEnd > latest });
+   }
+   const series = centres.map((centre) => {
+      const byPlatform = new Map<string, MarketingEntry[]>();
+      for (const entry of relevant) if (entry.centre_id === centre.id) byPlatform.set(entry.platform_id, [...byPlatform.get(entry.platform_id) ?? [], entry]);
+      const cells = weeks.map((week) => {
+         let total: number | null = null;
+         let platforms = 0;
+         for (const [platformId, own] of byPlatform) {
+            const inWeek = own.filter((entry) => entry.entry_date >= week.start && entry.entry_date <= week.end);
+            const last = inWeek.at(-1);
+            if (!last) continue;
+            const channel = channelIndex(closures, centre.id, platformId, last.entry_date);
+            const sameChannel = (entry: MarketingEntry) => channelIndex(closures, centre.id, platformId, entry.entry_date) === channel;
+            const base = own.filter((entry) => entry.entry_date < week.start).at(-1);
+            const baseline = base && sameChannel(base) ? base : inWeek.find((entry) => entry !== last && sameChannel(entry));
+            if (!baseline) continue;
+            total = (total ?? 0) + last.subscribers - baseline.subscribers;
+            platforms++;
+         }
+         return { total, platforms };
+      });
+      return { ...centre, values: cells.map((cell) => cell.total), platforms: cells.map((cell) => cell.platforms) };
+   });
+   let keep = weeks.length;
+   while (keep > 0 && series.every((centre) => centre.values[keep - 1] === null)) keep--;
+   return { weeks: weeks.slice(0, keep), series: series.map((centre) => ({ ...centre, values: centre.values.slice(0, keep), platforms: centre.platforms.slice(0, keep) })) };
+}

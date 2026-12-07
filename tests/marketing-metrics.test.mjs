@@ -43,7 +43,9 @@ const Insights = load("components/marketing/MarketingInsights.tsx", {
    "@/lib/marketingMetrics": metrics, "@/lib/getSupabaseAccessToken": { getSupabaseAccessToken: async () => "test-token" },
    "./MarketingInsightChart": insightCharts, "./MarketingDatePicker": { default: DatePicker }, "./MarketingChart": { default: AudienceChart }, "./marketing.module.css": { default: {} },
 }).default;
+const WeeklyChart = load("components/marketing/WeeklyGainsChart.tsx", { react: React, "react/jsx-runtime": jsxRuntime, "./MarketingInsightChart": insightCharts });
 const TotalPeriod = load("components/marketing/TotalAudiencePeriod.tsx", {
+   "./WeeklyGainsChart": WeeklyChart,
    react: React, "react/jsx-runtime": jsxRuntime, "@/components/ui/CalendarInput": { default: SharedPicker }, "@/lib/marketingInsights": insights,
    "@/lib/marketingMetrics": metrics, "@/lib/getSupabaseAccessToken": { getSupabaseAccessToken: async () => "test-token" },
    "./MarketingChart": { default: AudienceChart }, "./marketing.module.css": { default: {} },
@@ -548,7 +550,7 @@ test("centre checkboxes exclude centres from every chart and export while allowi
    const html = renderToStaticMarkup(React.createElement(Charts, { ...props, excluded: new Set(["hidden"]) }));
    assert.equal((html.match(/type="checkbox"/g) || []).length, 2);
    const charts = [...html.matchAll(/<svg[^>]*role="img"[\s\S]*?<\/svg>/g)].map((match) => match[0]);
-   assert.equal(charts.length, 11); // Existing five, total audience over a period and its growth, range audience, growth rate, heatmap, and audience share.
+   assert.equal(charts.length, 12); // Existing five, total audience over a period, its growth and weekly gains, range audience, growth rate, heatmap, and audience share.
    for (const chart of charts) {
       assert.match(chart, /Visible centre/);
       assert.doesNotMatch(chart, /Hidden centre|99,999|199,999/);
@@ -983,4 +985,48 @@ test("channel status shows a Closed badge only while the channel is closed and h
    assert.match(reopened, /Mark as closed/);
    assert.equal(renderToStaticMarkup(React.createElement(Status, { ...base, closures: [], asOf: "2026-09-20", canManage: false })), "");
    assert.match(renderToStaticMarkup(React.createElement(Status, { ...base, closures: [], asOf: "2026-09-20", canManage: true, ready: false })), /marketing_closures.sql/);
+});
+
+test("weekly gains run Monday to Sunday, carry skipped weeks forward, and never count new platforms or closures", () => {
+   const centres = [{ id: centre_id, name: "A", color: "#10b981" }];
+   const other = "other-platform";
+   const entries = [
+      change(1000, "2026-08-31"), // Monday before the period: the first week's baseline.
+      change(1010, "2026-09-02"), change(1030, "2026-09-06"), // Week 1 (Sep 1–6, cut by the period start): +30.
+      // Week 2 (Sep 7–13): no Telegram count; another platform's first counts measure from its first in-week count.
+      { ...change(500, "2026-09-08"), platform_id: other }, { ...change(520, "2026-09-12"), platform_id: other },
+      change(1100, "2026-09-15"), // Week 3: +70 from Sep 6, plus the other platform's +5.
+      { ...change(525, "2026-09-16"), platform_id: other },
+   ];
+   const result = insights.weeklyGains(centres, [platform_id, other], entries, "2026-09-01", "2026-09-30");
+   assert.equal(result.weeks.map((week) => `${week.start}/${week.end}/${week.partial}`).join(" "), "2026-09-01/2026-09-06/true 2026-09-07/2026-09-13/false 2026-09-14/2026-09-20/true");
+   assert.equal(result.series[0].values.join(), "30,20,75");
+   assert.equal(result.series[0].platforms.join(), "1,1,2");
+   // Summed weeks equal the period's Telegram growth.
+   const telegram = insights.weeklyGains(centres, [platform_id], entries, "2026-09-01", "2026-09-30");
+   assert.equal(telegram.series[0].values.map((value) => value ?? "").join(), "30,,70");
+   // A new channel after a closure starts from its own first count, not as a loss.
+   const closures = [closure("2026-09-09", "2026-09-14")];
+   const reopened = insights.weeklyGains(centres, [platform_id], [change(5000, "2026-09-07"), change(5050, "2026-09-08"), change(10, "2026-09-14"), change(40, "2026-09-18")], "2026-09-07", "2026-09-20", closures);
+   assert.equal(reopened.series[0].values.join(), "50,30");
+   assert.equal(insights.weeklyGains(centres, [platform_id], [], "2026-09-01", "2026-09-30").weeks.length, 0);
+});
+
+test("weekly new subscribers draws a bar per centre per week, fades partial weeks, and averages full weeks only", () => {
+   const centres = [{ id: centre_id, name: "Chilonzor", color: "#10b981" }, { id: "b", name: "Yunusobod", color: "#6366f1" }];
+   const entries = [change(1000, "2026-08-31"), change(1030, "2026-09-06"), change(1050, "2026-09-13"), change(1100, "2026-09-16"),
+      { ...change(400, "2026-08-31"), centre_id: "b" }, { ...change(380, "2026-09-13"), centre_id: "b" }];
+   const gains = insights.weeklyGains(centres, [platform_id], entries, "2026-09-01", "2026-09-30");
+   const html = renderToStaticMarkup(React.createElement(WeeklyChart.default, { gains, platformName: "Telegram", periodLabel: "September 2026", filename: "weekly.jpg" }));
+   assert.equal((html.match(/<rect x="[^"]*" y="[^"]*" width="[^"]*" height="[^"]*" rx="3"/g) || []).length, 4);
+   assert.match(html, /Chilonzor · Sep 7–13: \+20 new subscribers · 1 platform counted/);
+   assert.match(html, /Yunusobod · Sep 7–13: -20 new subscribers/);
+   assert.match(html, /fill-opacity="0.45"/);
+   assert.match(html, /Sep 1–6\*/);
+   assert.match(html, /avg \+20 per full week/);
+   assert.match(html, /avg -20 per full week/);
+   assert.doesNotMatch(html, /NaN|Infinity/);
+   assert.equal(WeeklyChart.weekLabel("2026-11-30", "2026-12-06"), "Nov 30–Dec 6");
+   const empty = renderToStaticMarkup(React.createElement(WeeklyChart.default, { gains: { weeks: [], series: [] }, platformName: "Telegram", periodLabel: "September 2026", filename: "weekly.jpg" }));
+   assert.match(empty, /at least two different weeks/);
 });

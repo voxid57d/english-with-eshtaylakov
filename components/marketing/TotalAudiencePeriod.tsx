@@ -3,9 +3,10 @@
 import { useEffect, useMemo, useState } from "react";
 import CalendarInput from "@/components/ui/CalendarInput";
 import { getSupabaseAccessToken } from "@/lib/getSupabaseAccessToken";
-import { totalAudienceSeries } from "@/lib/marketingInsights";
+import { totalAudienceSeries, weeklyGains } from "@/lib/marketingInsights";
 import { dateRangeDays, previousDate, type MarketingCentre, type MarketingClosure, type MarketingEntry, type MarketingPlatform } from "@/lib/marketingMetrics";
 import MarketingChart, { type ChartMarker } from "./MarketingChart";
+import WeeklyGainsChart from "./WeeklyGainsChart";
 import styles from "./marketing.module.css";
 
 type Preset = "month" | "3" | "6" | "12" | "custom";
@@ -30,6 +31,8 @@ export default function TotalAudiencePeriod({ centres, platforms, entries, days,
 }) {
    // "loss": a closed channel's audience drops out of the total. "likeForLike": only channels open the whole period.
    const [closedMode, setClosedMode] = useState<"loss" | "likeForLike">("loss");
+   // "" = all platforms added together.
+   const [weeklyPlatform, setWeeklyPlatform] = useState("");
    const month = days[0].slice(0, 7);
    const [choice, setChoice] = useState<{ month: string; preset: Preset; start: string; end: string }>({ month: "", preset: "month", start: "", end: "" });
    // The choice belongs to the month it was made in; switching the page's month resets it to that month.
@@ -67,6 +70,9 @@ export default function TotalAudiencePeriod({ centres, platforms, entries, days,
       : [...rangeData.entries.filter((entry) => entry.entry_date < previousDate(days[0], 7) || entry.entry_date > days[days.length - 1]), ...entries], [needsRange, rangeData, rangeKey, entries, days]);
    const periodDays = useMemo(() => start <= end && !tooLong ? dateRangeDays(start, end) : [], [start, end, tooLong]);
    const series = useMemo(() => periodDays.length ? totalAudienceSeries(centres, platforms.map((platform) => platform.id), periodEntries, periodDays, closures, closedMode === "likeForLike") : [], [centres, platforms, periodEntries, periodDays, closures, closedMode]);
+   const weeklyPlatformName = platforms.find((platform) => platform.id === weeklyPlatform)?.name;
+   const weekly = useMemo(() => periodDays.length ? weeklyGains(centres, weeklyPlatformName ? [weeklyPlatform] : platforms.map((platform) => platform.id), periodEntries, periodDays[0], periodDays[periodDays.length - 1], closures) : { weeks: [], series: [] },
+      [centres, platforms, weeklyPlatform, weeklyPlatformName, periodEntries, periodDays, closures]);
    const periodClosures = useMemo(() => !periodDays.length ? [] : closures.filter((closure) => centres.some((centre) => centre.id === closure.centre_id)
       && ((closure.closed_on >= periodDays[0] && closure.closed_on <= periodDays[periodDays.length - 1]) || (!!closure.reopened_on && closure.reopened_on >= periodDays[0] && closure.reopened_on <= periodDays[periodDays.length - 1]))), [closures, centres, periodDays]);
    const markers = useMemo<ChartMarker[]>(() => periodClosures.flatMap((closure) => {
@@ -112,6 +118,13 @@ export default function TotalAudiencePeriod({ centres, platforms, entries, days,
                presentation={{ source: "MARKETING METRICS", title: "Total audience growth", subtitle: `All platforms · ${periodLabel}`, toolbar: "TOTAL AUDIENCE / GROWTH", axisLabel: "TOTAL SUBSCRIBERS",
                   footer: closedMode === "loss" ? "First to last day with a total in the period, per centre; closed channels count as a loss" : "First to last day with a total; only channels open for the whole period", filename: `marketing-total-growth-${filePeriod}.jpg`,
                   emptyMessage: "Record counts on at least two days in this period to compare growth." }} />
+            <div className={styles.filters}>
+               <label className={styles.field}>Weekly new subscribers for<select value={weeklyPlatformName ? weeklyPlatform : ""} onChange={(event) => setWeeklyPlatform(event.target.value)}>
+                  <option value="">All platforms</option>{platforms.map((platform) => <option key={platform.id} value={platform.id}>{platform.name}</option>)}
+               </select></label>
+            </div>
+            <WeeklyGainsChart gains={weekly} platformName={weeklyPlatformName ?? "All platforms"} periodLabel={periodLabel}
+               filename={`marketing-weekly-new-subscribers-${(weeklyPlatformName ?? "all-platforms").replace(/[^a-z0-9]+/gi, "-")}-${filePeriod}.jpg`} />
          </>}
    </>;
 }
