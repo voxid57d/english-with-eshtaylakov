@@ -37,7 +37,7 @@ export type ChartPresentation = {
    source?: string;
 };
 
-export default function MarketingChart({ kind, centres, entries, platformId, platformName, platformLogo, platforms = emptyPlatforms, days, date, monthLabel, presentation, fitTrend = false, connectGaps = false, dashGaps = false, lookback, period = "month", closures = emptyClosures, markers }: {
+export default function MarketingChart({ kind, centres, entries, platformId, platformName, platformLogo, platforms = emptyPlatforms, days, date, monthLabel, presentation, fitTrend = false, connectGaps = false, dashGaps = false, lookback, period = "month", closures = emptyClosures, markers, toolbar }: {
    kind: "total" | "daily" | "change" | "trend" | "growth"; centres: MarketingCentre[]; entries: MarketingEntry[];
    platformId: string; platformName: string; days: string[]; date: string; monthLabel: string;
    platformLogo?: string | null; platforms?: MarketingPlatform[];
@@ -50,6 +50,8 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
    closures?: MarketingClosure[];
    // Trend markers; by default, this platform's closures and new channels within the period.
    markers?: ChartMarker[];
+   /** Label above the chart; overrides the default numbered label. */
+   toolbar?: string;
 
 }) {
    const svg = useRef<SVGSVGElement>(null);
@@ -122,7 +124,7 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
    const wrapPlot = (plot: ReactElement<SVGProps<SVGSVGElement>>) => kind === "trend" ? <LineChartInteraction series={carried} days={days} left={trendLeft} height={height} label={title} unit={presentation?.axisLabel ?? "Subscribers"}>{plot}</LineChartInteraction> : plot;
 
    return <article className={styles.chartCard}>
-      <div className={styles.chartToolbar}><span>{presentation?.toolbar ?? (kind === "total" ? "01 / TOTAL DAILY AUDIENCE" : kind === "daily" ? "02 / DAILY SNAPSHOT" : kind === "change" ? "03 / DAILY CHANGE" : kind === "trend" ? period === "range" ? "DATE RANGE / AUDIENCE OVER TIME" : "04 / MONTHLY TREND" : "05 / GROWTH LEADERBOARD")}</span><button disabled={!hasData || exporting} onClick={() => void exportJpg()}>{exporting ? "Exporting…" : "↓ Export JPG"}</button></div>
+      <div className={styles.chartToolbar}><span>{toolbar ?? presentation?.toolbar ?? (kind === "total" ? "01 / TOTAL DAILY AUDIENCE" : kind === "daily" ? "02 / DAILY SNAPSHOT" : kind === "change" ? "03 / DAILY CHANGE" : kind === "trend" ? period === "range" ? "DATE RANGE / AUDIENCE OVER TIME" : "04 / MONTHLY TREND" : "05 / GROWTH LEADERBOARD")}</span><button disabled={!hasData || exporting} onClick={() => void exportJpg()}>{exporting ? "Exporting…" : "↓ Export JPG"}</button></div>
       {!hasData ? <div className={styles.chartEmpty}><h3>{title}</h3><p>{presentation?.emptyMessage ?? (kind === "change" ? `Record a count on ${date} and an earlier one for a centre to see its change.` : kind === "growth" ? "Record at least two dates for a centre to measure growth." : `Add subscriber counts for ${chartPlatform}${isDaily ? ` on ${date}` : period === "range" ? ` between ${days[0]} and ${days.at(-1)}` : " this month"}.`)}</p></div> :
          <div className={styles.chartScroll}>{wrapPlot(<svg ref={svg} xmlns="http://www.w3.org/2000/svg" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${title}, ${subtitle}`} style={{ width: "100%", height: "auto", minWidth: 600, display: "block", fontFamily: "Arial, Helvetica, sans-serif" }}>
             <title>{`${title} — ${subtitle}`}</title>

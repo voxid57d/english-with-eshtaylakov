@@ -1,6 +1,5 @@
 "use client";
 
-import MarketingDatePicker from "./MarketingDatePicker";
 import CalendarInput from "@/components/ui/CalendarInput";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
@@ -43,7 +42,6 @@ export default function MarketingMetrics() {
    const [revision, setRevision] = useState(0);
    const [drafts, setDrafts] = useState<Record<string, Draft>>({});
    const [saving, setSaving] = useState(false);
-   const [platform, setPlatform] = useState("");
    const [excludedCentres, setExcludedCentres] = useState<Set<string>>(new Set());
    const [sheetPlatform, setSheetPlatform] = useState("");
    const [search, setSearch] = useState("");
@@ -55,7 +53,6 @@ export default function MarketingMetrics() {
    const monthLabel = new Date(`${month}-01T12:00:00Z`).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
    const draftCount = Object.keys(drafts).length;
    const ready = !loading && loadedMonth === month && !loadError;
-   const selectedPlatform = data.platforms.find((item) => item.id === platform) || data.platforms[0];
    const profileLinks = useMemo(() => new Map(data.profileLinks.map((link) => [`${link.centre_id}|${link.platform_id}`, link.url])), [data.profileLinks]);
 
    async function saveProfileLink(centreId: string, platformId: string, url: string) {
@@ -230,7 +227,7 @@ export default function MarketingMetrics() {
                         if (event.key === "Enter") { event.preventDefault(); const inputs = event.currentTarget.closest("tbody")?.querySelectorAll<HTMLInputElement>(":scope > tr > td > input"); inputs?.[Math.min((rowIndex + 1) * days.length + dayIndex, rows.length * days.length - 1)]?.focus(); }
                      }} /></td>;
                   })}</tr>)}</tbody></table></div>{!rows.length && <p className={styles.loading}>No centres match your filter.</p>}<footer className={styles.sheetFooter}><span>{rows.length} rows · {days.length} days · Tab moves right, Enter moves down</span><span>Changes stay in this page across months until saved.</span></footer></div> :
-                  <div className={styles.charts}><div className={styles.chartFilters}><div><h2>A clearer view of your growth</h2><p>Compare audiences, follow trends, and see who is gaining ground.</p></div><div className={styles.filters}><label className={styles.field}>Platform<select value={selectedPlatform?.id || ""} onChange={(event) => setPlatform(event.target.value)}>{data.platforms.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><MarketingDatePicker label="Daily snapshot" min={days[0]} max={days[days.length - 1]} value={date} start={date} end={date} entries={effectiveEntries} loadedMonth={month} centreIds={data.centres.filter((centre) => !excludedCentres.has(centre.id)).map((centre) => centre.id)} platformId={selectedPlatform?.id || ""} platformName={selectedPlatform?.name || "Platform"} onChange={setDate} /></div></div>{draftCount > 0 && <p className={styles.previewNote}>Preview includes unsaved entries. Save changes before sharing your charts.{invalidCount > 0 ? " Invalid cells are excluded from the preview." : ""}</p>}<MarketingCharts closures={data.closures} centres={data.centres} platforms={data.platforms} entries={effectiveEntries} platform={selectedPlatform} days={days} date={date} monthLabel={monthLabel} excluded={excludedCentres} onToggle={(id, checked) => setExcludedCentres((previous) => {
+                  <div className={styles.charts}><div className={styles.chartFilters}><div><h2>A clearer view of your growth</h2><p>Pick a period and a platform once; every chart below follows them.</p></div></div>{draftCount > 0 && <p className={styles.previewNote}>Preview includes unsaved entries. Save changes before sharing your charts.{invalidCount > 0 ? " Invalid cells are excluded from the preview." : ""}</p>}<MarketingCharts closures={data.closures} centres={data.centres} platforms={data.platforms} entries={effectiveEntries} days={days} monthLabel={monthLabel} excluded={excludedCentres} onToggle={(id, checked) => setExcludedCentres((previous) => {
                      const next = new Set(previous);
                      if (checked) next.delete(id); else next.add(id);
                      return next;

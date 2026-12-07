@@ -38,20 +38,31 @@ const marketingChartModules = {
    "./LineChartInteraction": { default: LineInteraction }, "@/lib/chartExport": chartExport, "./marketing.module.css": { default: {} },
 };
 const AudienceChart = load("components/marketing/MarketingChart.tsx", marketingChartModules).default;
-const Insights = load("components/marketing/MarketingInsights.tsx", {
-   react: React, "react/jsx-runtime": jsxRuntime, "@/lib/marketingInsights": insights,
-   "@/lib/marketingMetrics": metrics, "@/lib/getSupabaseAccessToken": { getSupabaseAccessToken: async () => "test-token" },
-   "./MarketingInsightChart": insightCharts, "./MarketingDatePicker": { default: DatePicker }, "./MarketingChart": { default: AudienceChart }, "./marketing.module.css": { default: {} },
-}).default;
 const WeeklyChart = load("components/marketing/WeeklyGainsChart.tsx", { react: React, "react/jsx-runtime": jsxRuntime, "./MarketingInsightChart": insightCharts });
 const RankChart = load("components/marketing/RankingChart.tsx", { react: React, "react/jsx-runtime": jsxRuntime, "./MarketingInsightChart": insightCharts });
 const MixChart = load("components/marketing/PlatformMixChart.tsx", { react: React, "react/jsx-runtime": jsxRuntime, "./MarketingInsightChart": insightCharts });
-const TotalPeriod = load("components/marketing/TotalAudiencePeriod.tsx", {
-   "./WeeklyGainsChart": WeeklyChart, "./RankingChart": RankChart, "./PlatformMixChart": MixChart,
-   react: React, "react/jsx-runtime": jsxRuntime, "@/components/ui/CalendarInput": { default: SharedPicker }, "@/lib/marketingInsights": insights,
-   "@/lib/marketingMetrics": metrics, "@/lib/getSupabaseAccessToken": { getSupabaseAccessToken: async () => "test-token" },
-   "./MarketingChart": { default: AudienceChart }, "./marketing.module.css": { default: {} },
-}).default;
+const GrowthBars = load("components/marketing/GrowthChart.tsx", { react: React, "react/jsx-runtime": jsxRuntime, "./MarketingInsightChart": insightCharts });
+const Heatmap = load("components/marketing/PlatformHeatmapChart.tsx", { react: React, "react/jsx-runtime": jsxRuntime, "./MarketingInsightChart": insightCharts });
+const chartsModules = (react = React) => ({
+   react, "react/jsx-runtime": jsxRuntime, "@/lib/marketingInsights": insights, "@/lib/marketingMetrics": metrics,
+   "@/lib/getSupabaseAccessToken": { getSupabaseAccessToken: async () => "test-token" },
+   "./GrowthChart": GrowthBars, "./MarketingChart": { default: AudienceChart }, "./MarketingDatePicker": { default: DatePicker }, "./MarketingInsightChart": insightCharts,
+   "./PlatformHeatmapChart": Heatmap, "./PlatformMixChart": MixChart, "./RankingChart": RankChart, "./WeeklyGainsChart": WeeklyChart, "./marketing.module.css": { default: {} },
+});
+const Charts = load("components/marketing/MarketingCharts.tsx", chartsModules()).default;
+/** The Charts tab with its state set directly, in order: period choice, platform, closed mode, focus, competitor, loaded range, retry. */
+function chartsWithState(state) {
+   let index = 0;
+   const Component = load("components/marketing/MarketingCharts.tsx", chartsModules({ ...React, useEffect: () => {}, useMemo: (fn) => fn(), useState: (initial) => {
+      const position = index++;
+      return [state[position] === undefined ? initial : state[position], (value) => { state[position] = value; }];
+   } })).default;
+   return (props) => { index = 0; return Component(props); };
+}
+function findAll(type, node) {
+   if (!React.isValidElement(node)) return [];
+   return [...(node.type === type ? [node] : []), ...React.Children.toArray(node.props.children).flatMap((child) => findAll(type, child))];
+}
 const logo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
 const { monthDays, parseSubscribers, validateChanges, platformSeries, growthBetween } = metrics;
 const centre_id = "00000000-0000-0000-0000-000000000001";
@@ -170,31 +181,15 @@ test("audience trends bridge internal missing days and keep dots on recorded val
    assert.match(disconnected, /<path d="\s*M400,425\s+M820,165\s*"/);
 });
 
-test("audience date-range chart follows both pickers across years and uses loaded entries with draft overrides", () => {
-   let stateIndex = 0;
-   const state = [
-      { month: "2026-09", start: "2026-08-20", end: "2026-09-14" }, "", "",
-      { key: "2026-08-20|2026-09-14", entries: [change(50, "2026-08-20"), change(999, "2026-09-14")], error: "" }, 0,
-   ];
-   const RangeInsights = load("components/marketing/MarketingInsights.tsx", {
-      react: { ...React, useEffect: () => {}, useMemo: (fn) => fn(), useState: () => {
-         const index = stateIndex++;
-         return [state[index], (value) => { state[index] = value; }];
-      } },
-      "react/jsx-runtime": jsxRuntime, "@/lib/marketingInsights": insights, "@/lib/marketingMetrics": metrics,
-      "@/lib/getSupabaseAccessToken": { getSupabaseAccessToken: async () => "test-token" },
-      "./MarketingInsightChart": insightCharts, "./MarketingDatePicker": { default: DatePicker },
-      "./MarketingChart": { default: AudienceChart }, "./marketing.module.css": { default: {} },
-   }).default;
-   const props = { centres: [{ id: centre_id, name: "Academy", color: "#10b981" }], platforms: [],
-      platform: { id: platform_id, name: "Telegram", logo_data_url: logo }, days: monthDays("2026-09"), monthLabel: "September 2026", entries: [change(125)] };
-   function find(type, node) {
-      if (!React.isValidElement(node)) return [];
-      return [...(node.type === type ? [node] : []), ...React.Children.toArray(node.props.children).flatMap((child) => find(type, child))];
-   }
-   const render = () => { stateIndex = 0; return RangeInsights(props); };
-   let tree = render();
-   let chart = find(AudienceChart, tree)[0];
+test("the chart period follows both pickers across years, loads that range, and keeps sheet edits", () => {
+   const state = [{ month: "2026-09", preset: "custom", start: "2026-08-20", end: "2026-09-14" }, platform_id, undefined, undefined, undefined,
+      { key: "2026-08-20|2026-09-14", entries: [change(50, "2026-08-20"), change(999, "2026-09-14")], error: "" }, 0];
+   const render = chartsWithState(state);
+   const props = { centres: [{ id: centre_id, name: "Academy", color: "#10b981" }], platforms: [{ id: platform_id, name: "Telegram", logo_data_url: logo }],
+      days: monthDays("2026-09"), monthLabel: "September 2026", entries: [change(125)], excluded: new Set(), onToggle: () => {} };
+   const trend = (tree) => findAll(AudienceChart, tree).find((chart) => chart.props.kind === "trend");
+   let tree = render(props);
+   let chart = trend(tree);
    assert.equal(chart.props.days[0], "2026-08-20");
    assert.equal(chart.props.days.at(-1), "2026-09-14");
    let html = renderToStaticMarkup(chart);
@@ -204,20 +199,21 @@ test("audience date-range chart follows both pickers across years and uses loade
    assert.match(html, /Academy · 2026-09-14: 125/);
    assert.doesNotMatch(html, /999|STATISTICS/);
    assert.ok(html.includes(`<image href="${logo}"`));
-   find(DatePicker, tree)[0].props.onChange("2025-12-31");
-   tree = render();
+   findAll(DatePicker, tree)[0].props.onChange("2025-12-31");
+   tree = render(props);
    assert.equal(state[0].start, "2025-12-31");
-   assert.equal(find(AudienceChart, tree).length, 0); // Wait for the new range's data.
-   find(DatePicker, tree)[1].props.onChange("2026-01-02");
-   state[3] = { key: "2025-12-31|2026-01-02", entries: [change(10, "2025-12-31"), change(20, "2026-01-02")], error: "" };
-   chart = find(AudienceChart, render())[0];
+   assert.equal(findAll(AudienceChart, tree).length, 0); // Wait for the new range's data.
+   assert.match(renderToStaticMarkup(tree), /Loading this period/);
+   findAll(DatePicker, tree)[1].props.onChange("2026-01-02");
+   state[5] = { key: "2025-12-31|2026-01-02", entries: [change(10, "2025-12-31"), change(20, "2026-01-02")], error: "" };
+   chart = trend(render(props));
    assert.deepEqual([...chart.props.days], ["2025-12-31", "2026-01-01", "2026-01-02"]);
    html = renderToStaticMarkup(chart);
    assert.match(html, />2025-12-31<\/text>/);
    assert.match(html, />2026-01-02<\/text>/);
    assert.doesNotMatch(html, /NaN|Infinity/);
-   state[0] = { month: "2026-09", start: "2026-09-14", end: "2026-09-14" };
-   chart = find(AudienceChart, render())[0];
+   state[0] = { month: "2026-09", preset: "custom", start: "2026-09-14", end: "2026-09-14" };
+   chart = trend(render(props));
    assert.deepEqual([...chart.props.days], ["2026-09-14"]);
    assert.doesNotMatch(renderToStaticMarkup(chart), /NaN|Infinity/);
 });
@@ -545,26 +541,20 @@ test("platform logos accept bounded PNG data and reject external images, SVGs, a
 });
 
 test("centre checkboxes exclude centres from every chart and export while allowing an empty selection", () => {
-   const Chart = load("components/marketing/MarketingChart.tsx", {
-      react: React, "react/jsx-runtime": jsxRuntime,
-      "@/lib/marketingMetrics": metrics, "./LineChartInteraction": { default: LineInteraction }, "@/lib/chartExport": chartExport, "./marketing.module.css": { default: {} },
-   }).default;
-   const Charts = load("components/marketing/MarketingCharts.tsx", {
-      react: React, "react/jsx-runtime": jsxRuntime,
-      "./MarketingChart": { default: Chart }, "./MarketingInsights": { default: Insights }, "./TotalAudiencePeriod": { default: TotalPeriod }, "./marketing.module.css": { default: {} },
-   }).default;
    const centres = [{ id: centre_id, name: "Visible centre", color: "#10b981" }, { id: "hidden", name: "Hidden centre", color: "#6366f1" }];
    const platform = { id: platform_id, name: "Telegram" };
-   const props = { centres, platform, platforms: [platform], days: monthDays("2026-09"), date: "2026-09-15", monthLabel: "September 2026", onToggle: () => {},
+   const props = { centres, platforms: [platform], days: monthDays("2026-09"), monthLabel: "September 2026", onToggle: () => {},
       entries: [change(100), change(120, "2026-09-15"), { ...change(99999), centre_id: "hidden" }, { ...change(199999, "2026-09-15"), centre_id: "hidden" }] };
    const html = renderToStaticMarkup(React.createElement(Charts, { ...props, excluded: new Set(["hidden"]) }));
    assert.equal((html.match(/type="checkbox"/g) || []).length, 2);
    const charts = [...html.matchAll(/<svg[^>]*role="img"[\s\S]*?<\/svg>/g)].map((match) => match[0]);
-   assert.equal(charts.length, 14); // Existing five, total audience over a period, its growth, ranking, platform mix and weekly gains, range audience, growth rate, heatmap, and audience share.
+   // Latest, over time, ranking, growth, weekly, latest day, platform mix, heatmap and share; momentum needs a week and the gap needs two centres.
+   assert.equal(charts.length, 9);
    for (const chart of charts) {
       assert.match(chart, /Visible centre/);
       assert.doesNotMatch(chart, /Hidden centre|99,999|199,999/);
    }
+   assert.doesNotMatch(html, /Hidden centre · |99,999/);
    const empty = renderToStaticMarkup(React.createElement(Charts, { ...props, excluded: new Set(centres.map((centre) => centre.id)) }));
    assert.match(empty, /Select at least one learning centre/);
    assert.doesNotMatch(empty, /<svg|Export JPG/);
@@ -647,36 +637,29 @@ test("multi-month insight charts use full date ticks and keep long ranges readab
    assert.doesNotMatch(html, /NaN|Infinity/);
 });
 
-test("insight date controls accept other months and range charts preserve sheet edits and cleared cells", () => {
-   let selectedRange = { month: "2026-10", start: "2026-08-01", end: "2026-10-04" };
-   let loadedKey = "2026-08-01|2026-10-04";
-   const RangeInsights = load("components/marketing/MarketingInsights.tsx", {
-      react: { ...React, useEffect: () => {}, useMemo: (fn) => fn(), useState: (initial) => {
-         if (initial && typeof initial === "object" && "month" in initial) return [selectedRange, (next) => { selectedRange = next; }];
-         if (initial && typeof initial === "object" && "key" in initial) return [{ key: loadedKey, entries: [change(100, "2026-08-01"), change(125, "2026-10-04")], error: "" }, () => {}];
-         return [initial, () => {}];
-      } },
-      "react/jsx-runtime": jsxRuntime, "@/lib/marketingInsights": insights, "@/lib/marketingMetrics": metrics, "./LineChartInteraction": { default: LineInteraction }, "@/lib/chartExport": chartExport,
-      "@/lib/getSupabaseAccessToken": { getSupabaseAccessToken: async () => "test-token" },
-      "./MarketingInsightChart": insightCharts, "./MarketingDatePicker": { default: DatePicker }, "./MarketingChart": { default: AudienceChart }, "./marketing.module.css": { default: {} },
-   }).default;
-   const props = { centres: [{ id: centre_id, name: "Centre", color: "#10b981" }], platform: { id: platform_id, name: "Telegram" }, platforms: [{ id: platform_id, name: "Telegram" }], days: monthDays("2026-10"), monthLabel: "October 2026", entries: [change(150, "2026-10-04")] };
-   const tree = RangeInsights(props);
-   const controls = tree.props.children[0].props.children[1].props.children;
-   assert.equal(controls[0].props.min, "1900-01-01");
-   assert.equal(controls[1].props.max, "2199-12-31");
-   controls[0].props.onChange("2026-07-01");
-   assert.equal(selectedRange.start, "2026-07-01");
-   selectedRange.start = "2026-08-01";
-   const html = renderToStaticMarkup(tree);
+test("the custom period accepts other months and range data keeps sheet edits and cleared cells", () => {
+   const state = [{ month: "2026-10", preset: "custom", start: "2026-08-01", end: "2026-10-04" }, platform_id, undefined, undefined, undefined,
+      { key: "2026-08-01|2026-10-04", entries: [change(100, "2026-08-01"), change(125, "2026-10-04")], error: "" }, 0];
+   const render = chartsWithState(state);
+   const props = { centres: [{ id: centre_id, name: "Centre", color: "#10b981" }], platforms: [{ id: platform_id, name: "Telegram" }], days: monthDays("2026-10"),
+      monthLabel: "October 2026", entries: [change(150, "2026-10-04")], excluded: new Set(), onToggle: () => {} };
+   const tree = render(props);
+   const pickers = findAll(DatePicker, tree);
+   assert.equal(pickers[0].props.min, "1900-01-01");
+   assert.equal(pickers[1].props.max, "2199-12-31");
+   pickers[0].props.onChange("2026-07-01");
+   assert.equal(state[0].start, "2026-07-01");
+   state[0].start = "2026-08-01";
+   // The sheet's 150 on Oct 4 wins over the stored 125.
+   const html = renderToStaticMarkup(render(props));
    assert.match(html, /\+50%/);
-   assert.match(html, /26-08-01/);
-   const cleared = renderToStaticMarkup(RangeInsights({ ...props, entries: [] }));
-   assert.match(cleared, /Record at least two counts/);
+   assert.match(html, /Aug 1 → Oct 4/);
+   const cleared = renderToStaticMarkup(render({ ...props, entries: [] }));
+   assert.match(cleared, /Record at least two counts for a centre in this period/);
    assert.doesNotMatch(cleared, /\+25%/);
-   loadedKey = "old-range";
-   const pending = renderToStaticMarkup(RangeInsights(props));
-   assert.match(pending, /Loading this date range/);
+   state[5] = { key: "old-range", entries: [], error: "" };
+   const pending = renderToStaticMarkup(render(props));
+   assert.match(pending, /Loading this period/);
    assert.doesNotMatch(pending, /role="img"/);
 });
 
@@ -708,27 +691,25 @@ test("competitor gap preserves direction, uses each centre's latest count, and e
    assert.equal(insights.competitorGapSeries(centres, entries, platform_id, ["2026-09-14"], centre_id, centre_id).length, 0);
 });
 
-test("all six insights render exportable SVGs, shared dates, signed results, and explicit missing cells", () => {
+test("growth, momentum, heatmap, share and gap draw from one period with signed results and explicit missing cells", () => {
    const centres = [{ id: centre_id, name: "Focus & Academy", color: "#10b981" }, { id: "second", name: "Competitor", color: "#6366f1" }];
    const platform = { id: platform_id, name: "Instagram" };
    const entries = [change(100), change(125, "2026-09-21"), { ...change(200), centre_id: "second" }, { ...change(180, "2026-09-21"), centre_id: "second" }];
-   const props = { centres, entries, platform, platforms: [platform, { id: "empty", name: "Telegram" }], days: monthDays("2026-09"), monthLabel: "September 2026" };
-   const html = renderToStaticMarkup(React.createElement(Insights, props));
-   assert.equal((html.match(/role="img"/g) || []).length, 6);
-   for (const title of ["Growth rate comparison", "Growth momentum", "Centre × platform growth", "Share of tracked audience", "Gap to competitor"]) assert.ok(html.includes(title));
-   assert.match(html, /Sep 14, 2026/);
-   assert.match(html, /Sep 21, 2026/);
+   const props = { centres, entries, platforms: [platform, { id: "empty", name: "Telegram" }], days: monthDays("2026-09"), monthLabel: "September 2026", excluded: new Set(), onToggle: () => {} };
+   const html = renderToStaticMarkup(chartsWithState([undefined, platform_id])(props));
+   for (const title of ["Growth in this period", "Growth momentum", "Centre × platform growth", "Share of tracked audience", "Gap to competitor"]) assert.ok(html.includes(title));
+   assert.match(html, /Sep 14 → Sep 21/);
    assert.match(html, /\+25%/);
    assert.match(html, /-10%/);
    assert.match(html, /-100/);
    assert.match(html, /No data/);
    assert.match(html, /Focus &amp; Academy minus Competitor/);
    assert.doesNotMatch(html, /NaN|Infinity|STATISTICS/);
-   const empty = renderToStaticMarkup(React.createElement(Insights, { ...props, entries: [] }));
+   const empty = renderToStaticMarkup(chartsWithState([undefined, platform_id])({ ...props, entries: [] }));
    assert.doesNotMatch(empty, /role="img"/);
-   assert.equal((empty.match(/disabled=""/g) || []).length, 6);
-   const zeros = renderToStaticMarkup(React.createElement(Insights, { ...props, entries: entries.map((entry) => ({ ...entry, subscribers: 0 })) }));
-   assert.match(zeros, /N\/A \(starts at 0\)/);
+   assert.equal((empty.match(/<button disabled="">/g) || []).length, 11);
+   const zeros = renderToStaticMarkup(chartsWithState([undefined, platform_id])({ ...props, entries: entries.map((entry) => ({ ...entry, subscribers: 0 })) }));
+   assert.match(zeros, /% unavailable \(starts at 0\)/);
    assert.doesNotMatch(zeros, /NaN|Infinity/);
 });
 
@@ -812,19 +793,29 @@ test("total audience adds every platform's latest count, carries skipped days, a
    assert.ok(series[2].points.every((point) => point.value === null));
 });
 
-test("total audience period section defaults to the loaded month and draws its totals", () => {
-   const centres = [{ id: centre_id, name: "Visible centre", color: "#10b981" }];
+test("the Charts tab defaults to this month and all platforms, with one control bar, a summary and four sections", () => {
+   const centres = [{ id: centre_id, name: "Visible centre", color: "#10b981" }, { id: "second", name: "Second centre", color: "#6366f1" }];
    const other = "other-platform";
-   const html = renderToStaticMarkup(React.createElement(TotalPeriod, {
+   const html = renderToStaticMarkup(React.createElement(Charts, {
       centres, platforms: [{ id: platform_id, name: "Telegram" }, { id: other, name: "Instagram" }], days: monthDays("2026-09"), monthLabel: "September 2026",
-      entries: [change(100, "2026-09-02"), { ...change(40, "2026-09-04"), platform_id: other }, change(110, "2026-09-10")],
+      excluded: new Set(), onToggle: () => {},
+      entries: [change(100, "2026-09-02"), { ...change(40, "2026-09-04"), platform_id: other }, change(110, "2026-09-10"), { ...change(90, "2026-09-03"), centre_id: "second" }, { ...change(95, "2026-09-10"), centre_id: "second" }],
    }));
-   assert.match(html, /Total audience over a period/);
+   assert.match(html, /role="group" aria-label="Chart settings"/);
    assert.match(html, /<option value="month" selected="">This month<\/option>/);
    assert.match(html, /Last 12 months/);
-   assert.match(html, /Total audience over time/);
-   assert.match(html, /150/);
-   assert.match(html, /marketing-total-audience-2026-09|Export JPG/);
+   assert.match(html, /<option value="" selected="">All platforms<\/option>/);
+   for (const section of ["audience", "growth", "platforms", "competitors"]) {
+      assert.match(html, new RegExp(`href="#marketing-${section}"`));
+      assert.match(html, new RegExp(`id="marketing-${section}"`));
+   }
+   // Summary: Visible centre leads with Telegram 110 + Instagram 40 on Sep 10; Instagram's count is six days old; Second centre has no Instagram yet.
+   assert.match(html, /Biggest audience · Sep 10<\/span><strong>150<\/strong><small>Visible centre · 55 ahead of Second centre/);
+   assert.match(html, /Most new subscribers<\/span><strong>\+50<\/strong><small>Visible centre/);
+   assert.match(html, /Counts older than 3 days<\/span><strong>2<em> \/ 4<\/em>/);
+   assert.match(html, /Visible centre · Instagram \(Sep 4\), Second centre · Instagram \(never\)/);
+   assert.match(html, /Total daily audience/);
+   assert.match(html, /Audience over time/);
    assert.doesNotMatch(html, /NaN|Infinity|Loading this period/);
 });
 

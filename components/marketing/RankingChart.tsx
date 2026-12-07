@@ -31,7 +31,7 @@ export default function RankingChart({ ranking, platformName, periodLabel, filen
       return last < 0 ? [] : [{ centre, rank: centre.ranks[last]!, value: centre.values[last]!, index: last }];
    }).sort((a, b) => a.rank - b.rank);
 
-   return <InsightChart title="Ranking over time" subtitle={`${platformName} · ${periodLabel}`} toolbar="TOTAL AUDIENCE / RANKING" filename={filename}
+   return <InsightChart title="Ranking over time" subtitle={`${platformName} · ${periodLabel}`} toolbar="AUDIENCE / RANKING" filename={filename}
       footer={`Position by audience size ${weekly ? "at the end of each week" : "each day"}; #1 is the biggest; equal audiences share a place.`}
       hasData={hasData} emptyMessage="Add subscriber counts in this period to rank the learning centres." height={height}>
       <text x={left} y="137" fill="#94a3b8" fontSize="12">POSITION</text>

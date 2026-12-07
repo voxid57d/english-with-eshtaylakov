@@ -64,7 +64,7 @@ export default function PlatformMixChart({ mix, platforms, periodLabel, filename
       </g>;
    };
 
-   return <InsightChart title="Platform mix per centre" subtitle={`All platforms · ${periodLabel}`} toolbar="TOTAL AUDIENCE / PLATFORM MIX" filename={filename}
+   return <InsightChart title="Platform mix per centre" subtitle={`All platforms · ${periodLabel}`} toolbar="PLATFORMS / PLATFORM MIX" filename={filename}
       footer="Share of each centre's audience on each platform, from each platform's latest count. Shift = change in share, in percentage points."
       hasData={hasData} emptyMessage="Add subscriber counts in this period to see where each centre's audience is." height={height}>
       {platforms.map((platform, index) => <g key={platform.id}>

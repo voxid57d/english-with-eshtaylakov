@@ -39,7 +39,7 @@ export default function WeeklyGainsChart({ gains, platformName, periodLabel, fil
    const height = 545 + legendRows * 40;
    const showValues = barWidth >= 30;
 
-   return <InsightChart title="Weekly new subscribers" subtitle={`${platformName} · ${periodLabel}`} toolbar="TOTAL AUDIENCE / WEEKLY NEW SUBSCRIBERS" filename={filename}
+   return <InsightChart title="Weekly new subscribers" subtitle={`${platformName} · ${periodLabel}`} toolbar="GROWTH / WEEK BY WEEK" filename={filename}
       footer="Mon–Sun weeks. Per platform: last count in the week minus last count before it; new platforms and closed channels add nothing. Lighter: partial week."
       hasData={values.length > 0} emptyMessage="Record counts in at least two different weeks (or twice in one week) to see weekly gains." width={width} height={height}>
       <text x={left} y="137" fill="#94a3b8" fontSize="12">NEW SUBSCRIBERS PER WEEK</text>
