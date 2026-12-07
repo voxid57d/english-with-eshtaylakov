@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState, type ReactElement, type SVGProps } from "react";
-import { carriedSeries, currentChannel, dailyAudienceTotals, dailyChanges, dateRangeDays, growthBetween, growthWithBaseline, platformSeries, previousDate, trendBounds, withChannels, type MarketingCentre, type MarketingClosure, type MarketingEntry, type MarketingPlatform } from "@/lib/marketingMetrics";
+import { carriedSeries, currentChannel, dailyAudienceTotals, dailyChanges, dateRangeDays, dateRangeLabel, dateTicks, growthBetween, growthWithBaseline, niceTicks, platformSeries, previousDate, spreadLabels, withChannels, type MarketingCentre, type MarketingClosure, type MarketingEntry, type MarketingPlatform } from "@/lib/marketingMetrics";
 import { downloadSvgAsJpg } from "@/lib/chartExport";
 import LineChartInteraction from "./LineChartInteraction";
 import styles from "./marketing.module.css";
@@ -17,6 +17,9 @@ const shortDate = (date: string) => new Date(`${date}T12:00:00Z`).toLocaleDateSt
 export type ChartMarker = { date: string; label: string; color: string };
 const weekday = (date: string) => new Date(`${date}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
 const wrap = (text: string, length: number) => text.match(new RegExp(`.{1,${length}}`, "g")) || [text];
+const shortName = (value: string, length = 17) => value.length > length ? `${value.slice(0, length - 1).trimEnd()}…` : value;
+/** Most days to mark counts with dots; longer periods show only the lines and their end points. */
+const MAX_DOT_DAYS = 45;
 
 /** Which platforms make up a total: those counted on an earlier day, never counted (partial), or closed. */
 function coverageText(coverage: { recordedPlatforms: number; closedPlatforms: number; earlier: { name: string; countedOn: string }[]; uncounted: string[] }, date: string) {
@@ -74,7 +77,7 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
    const totals = useMemo(() => new Map(dailyAudienceTotals(centres, platforms, entries, date, closures).map((centre) => [centre.id, centre])), [centres, platforms, entries, date, closures]);
    const chartPlatform = kind === "total" ? "All platforms" : platformName;
    const title = presentation?.title ?? (kind === "total" ? "Total daily audience" : kind === "daily" ? "Daily audience comparison" : kind === "change" ? "Daily audience change" : kind === "trend" ? "Audience over time" : "Monthly audience growth");
-   const subtitle = presentation?.subtitle ?? `${chartPlatform} · ${isDaily ? date : monthLabel}${kind === "change" ? " · since each centre's previous count" : ""}`;
+   const subtitle = presentation?.subtitle ?? `${chartPlatform} · ${isDaily ? dateRangeLabel(date, date) : monthLabel}${kind === "change" ? " · since each centre's previous count" : ""}`;
    const rows = series.map((centre) => {
       const baselinePoints = baselineSeries?.get(centre.id);
       // Growth only follows the channel with the latest count, never across a closure.
@@ -87,20 +90,25 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
    }).sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
    const hasData = kind === "trend" ? series.some((centre) => centre.points.some((point) => point.value !== null)) : rows.some((row) => row.value !== null || row.closed);
    const width = 1100;
-   const legendHeight = Math.ceil(centres.length / 3) * 68;
-   const height = kind === "trend" ? 510 + legendHeight : 190 + Math.max(rows.length, 1) * 80;
+   const height = kind === "trend" ? 500 : 190 + Math.max(rows.length, 1) * 80;
    const values = kind === "trend" ? series.flatMap((centre) => centre.points.flatMap((point) => point.value === null ? [] : [point.value])) : rows.map((row) => row.value ?? 0);
-   const { min, max } = kind === "trend" && fitTrend ? trendBounds(values) : { min: Math.min(0, ...values), max: Math.max(1, ...values) };
+   // Trends get round ticks; a fitted trend zooms in on its values instead of starting at zero.
+   const scale = kind === "trend" ? niceTicks(fitTrend && values.length ? Math.min(...values) : Math.min(0, ...values), fitTrend && values.length ? Math.max(...values) : Math.max(1, ...values)) : null;
+   const { min, max } = scale ?? { min: Math.min(0, ...values), max: Math.max(1, ...values) };
    // Exact labels avoid identical compact ticks when the visible range is narrow.
-   const tickLabel = kind === "trend" && fitTrend ? (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: max - min >= 8 ? 0 : 4 }) : compact;
+   const tickLabel = fitTrend && scale ? (value: number) => value.toLocaleString("en-US", { minimumFractionDigits: scale.decimals, maximumFractionDigits: scale.decimals }) : compact;
    const trendLeft = fitTrend ? 190 : 100;
-   const x = (index: number) => trendLeft + index / Math.max(days.length - 1, 1) * (1030 - trendLeft);
+   const trendRight = 840;
+   const dots = days.length <= MAX_DOT_DAYS;
+   const x = (index: number) => trendLeft + index / Math.max(days.length - 1, 1) * (trendRight - trendLeft);
    const y = (value: number) => 425 - (value - min) / (max - min) * 260;
    const bx = (value: number) => 285 + (value - min) / (max - min) * 610;
-   const crossesYear = days[0]?.slice(0, 4) !== days.at(-1)?.slice(0, 4);
-   const crossesMonth = days[0]?.slice(0, 7) !== days.at(-1)?.slice(0, 7);
-   const tickStep = Math.max(1, Math.ceil((days.length - 1) / (crossesYear ? 7 : 10)));
-   const dateTick = (day: string) => crossesYear ? day : crossesMonth ? day.slice(5) : day.slice(-2);
+   // Each line is named at its last count, nudged apart where lines end close together.
+   const ends = kind === "trend" ? series.flatMap((centre) => {
+      const index = centre.points.findLastIndex((point) => point.value !== null);
+      return index < 0 ? [] : [{ centre, index, value: centre.points[index].value! }];
+   }) : [];
+   const endY = spreadLabels(ends.map((end) => y(end.value) + 4), 17, 160, 432);
    const shownMarkers = useMemo(() => {
       if (kind !== "trend") return [];
       const list = markers ?? closures.filter((closure) => closure.platform_id === platformId).flatMap((closure) => {
@@ -121,7 +129,7 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
       finally { setExporting(false); }
    }
 
-   const wrapPlot = (plot: ReactElement<SVGProps<SVGSVGElement>>) => kind === "trend" ? <LineChartInteraction series={carried} days={days} left={trendLeft} height={height} label={title} unit={presentation?.axisLabel ?? "Subscribers"}>{plot}</LineChartInteraction> : plot;
+   const wrapPlot = (plot: ReactElement<SVGProps<SVGSVGElement>>) => kind === "trend" ? <LineChartInteraction series={carried} days={days} left={trendLeft} right={trendRight} height={height} label={title} unit={presentation?.axisLabel ?? "Subscribers"}>{plot}</LineChartInteraction> : plot;
 
    return <article className={styles.chartCard}>
       <div className={styles.chartToolbar}><span>{toolbar ?? presentation?.toolbar ?? (kind === "total" ? "01 / TOTAL DAILY AUDIENCE" : kind === "daily" ? "02 / DAILY SNAPSHOT" : kind === "change" ? "03 / DAILY CHANGE" : kind === "trend" ? period === "range" ? "DATE RANGE / AUDIENCE OVER TIME" : "04 / MONTHLY TREND" : "05 / GROWTH LEADERBOARD")}</span><button disabled={!hasData || exporting} onClick={() => void exportJpg()}>{exporting ? "Exporting…" : "↓ Export JPG"}</button></div>
@@ -134,14 +142,14 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
             {kind !== "total" && platformLogo && <image href={platformLogo} x="60" y="73" width="22" height="22" preserveAspectRatio="xMidYMid meet" />}
             <text x={kind !== "total" && platformLogo ? 91 : 60} y="90" fill="#94a3b8" fontSize="15">{subtitle}</text>
             {kind === "trend" ? <>
-               {[0, 1, 2, 3, 4].map((tick) => <g key={tick}><line x1={trendLeft} x2="1030" y1={y(min + (max - min) * tick / 4)} y2={y(min + (max - min) * tick / 4)} stroke="#263247" strokeDasharray="4 6" /><text x={trendLeft - 16} y={y(min + (max - min) * tick / 4) + 5} textAnchor="end" fill="#94a3b8" fontSize="13">{tickLabel(min + (max - min) * tick / 4)}</text></g>)}
+               {scale!.ticks.map((tick) => <g key={tick}><line x1={trendLeft} x2={trendRight} y1={y(tick)} y2={y(tick)} stroke="#263247" strokeDasharray="4 6" /><text x={trendLeft - 16} y={y(tick) + 5} textAnchor="end" fill="#94a3b8" fontSize="13">{tickLabel(tick)}</text></g>)}
                <text x={trendLeft} y="137" fill="#94a3b8" fontSize="12">{presentation?.axisLabel ?? "SUBSCRIBERS"}</text>
-               {days.map((day, index) => (index === days.length - 1 || (index % tickStep === 0 && days.length - 1 - index >= tickStep / 2)) && <text key={day} x={x(index)} y="451" textAnchor="middle" fill="#94a3b8" fontSize="12">{dateTick(day)}</text>)}
+               {dateTicks(days).map((tick) => <text key={tick.index} x={x(tick.index)} y="451" textAnchor="middle" fill="#94a3b8" fontSize="12">{tick.label}</text>)}
                {shownMarkers.map((marker, markerIndex) => <g key={`${marker.date}-${marker.label}`}>
                   <line x1={x(marker.index)} x2={x(marker.index)} y1="150" y2="425" stroke={marker.color} strokeOpacity="0.7" strokeWidth="1.5" strokeDasharray="3 4" />
-                  <text x={x(marker.index) + (x(marker.index) > 840 ? -6 : 6)} y={160 + markerIndex % 4 * 15} textAnchor={x(marker.index) > 840 ? "end" : "start"} fill={marker.color} fontSize="11" fontWeight="600" stroke="#0b1220" strokeWidth="3" paintOrder="stroke">{marker.label}</text>
+                  <text x={x(marker.index) + (x(marker.index) > trendRight - 190 ? -6 : 6)} y={160 + markerIndex % 4 * 15} textAnchor={x(marker.index) > trendRight - 190 ? "end" : "start"} fill={marker.color} fontSize="11" fontWeight="600" stroke="#0b1220" strokeWidth="3" paintOrder="stroke">{marker.label}</text>
                </g>)}
-               {series.map((centre, centreIndex) => {
+               {series.map((centre) => {
                   let previous = false;
                   let bridge = "";
                   let last = -1;
@@ -156,11 +164,17 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
                   return <g key={centre.id}>
                      {bridge && <path d={bridge} fill="none" stroke={centre.color} strokeOpacity="0.55" strokeWidth="2" strokeDasharray="5 6" strokeLinecap="round" />}
                      <path d={path} fill="none" stroke={centre.color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-                     {centre.points.map((point, index) => point.value !== null && <circle key={point.date} cx={x(index)} cy={y(point.value)} r="4" fill={centre.color} stroke="#0b1220" strokeWidth="1.5"><title>{`${centre.name} · ${point.date}: ${format(point.value)}`}</title></circle>)}
-                     <circle cx={64 + centreIndex % 3 * 345} cy={490 + Math.floor(centreIndex / 3) * 68} r="5" fill={centre.color} />
-                     <text x={78 + centreIndex % 3 * 345} y={495 + Math.floor(centreIndex / 3) * 68} fill="#cbd5e1" fontSize="13">{wrap(centre.name, 34).map((line, lineIndex) => <tspan key={lineIndex} x={78 + centreIndex % 3 * 345} dy={lineIndex ? 16 : 0}>{line}</tspan>)}</text>
+                     {centre.points.map((point, index) => point.value !== null
+                        // Without dots, an unbridged count with no line to either side would vanish, so it keeps its dot.
+                        && (dots || (!connectGaps && centre.points[index - 1]?.value == null && centre.points[index + 1]?.value == null)) && <circle key={point.date} cx={x(index)} cy={y(point.value)} r="4" fill={centre.color} stroke="#0b1220" strokeWidth="1.5"><title>{`${centre.name} · ${point.date}: ${format(point.value)}`}</title></circle>)}
                   </g>;
                })}
+               {ends.map((end, order) => <g key={end.centre.id}>
+                  <circle cx={x(end.index)} cy={y(end.value)} r="4.5" fill={end.centre.color} stroke="#0b1220" strokeWidth="1.5" />
+                  <text x={trendRight + 14} y={endY[order]} fill={end.centre.color} fontSize="13" fontWeight="600">
+                     <title>{`${end.centre.name} · ${end.centre.points[end.index].date}: ${format(end.value)}`}</title>{shortName(end.centre.name)}<tspan fill="#94a3b8" fontWeight="400"> {format(end.value)}</tspan>
+                  </text>
+               </g>)}
             </> : <>
                <line x1={bx(0)} x2={bx(0)} y1="123" y2={130 + rows.length * 80} stroke="#334155" />
                {rows.map((row, index) => <g key={row.id}>
@@ -176,7 +190,7 @@ export default function MarketingChart({ kind, centres, entries, platformId, pla
                </g>)}
             </>}
             <line x1="40" x2="1060" y1={height - 42} y2={height - 42} stroke="#263247" />
-            <text x="40" y={height - 20} fill="#64748b" fontSize="11">{presentation ? presentation.source ?? "STATISTICS" : "MARKETING METRICS"} / {presentation?.footer ?? (kind === "total" ? "Each platform's latest count, added up; audiences may overlap. A partial total leaves out platforms never counted." : kind === "change" ? "Count on the selected day minus the centre's previous count; centres not counted that day show no change" : kind === "trend" ? connectGaps ? "Dots mark counts; a count stands until the next one. Hover shows each day's latest count." : "Gaps indicate unrecorded days" : kind === "growth" ? "From each centre's last count before the month (or its first in it) to its latest count" : "Each centre's latest count on or before the selected day")}</text>
+            <text x="40" y={height - 20} fill="#64748b" fontSize="11">{presentation ? presentation.source ?? "STATISTICS" : "MARKETING METRICS"} / {presentation?.footer ?? (kind === "total" ? "Each platform's latest count, added up; audiences may overlap. A partial total leaves out platforms never counted." : kind === "change" ? "Count on the selected day minus the centre's previous count; centres not counted that day show no change" : kind === "trend" ? `${connectGaps ? `${dots ? "Dots mark counts; a" : "A"} count stands until the next one. Hover shows each day's latest count.` : "Gaps indicate unrecorded days."}${dots ? "" : ` Dots are hidden for periods over ${MAX_DOT_DAYS} days.`}` : kind === "growth" ? "From each centre's last count before the month (or its first in it) to its latest count" : "Each centre's latest count on or before the selected day")}</text>
             <text x="1060" y={height - 20} textAnchor="end" fill="#94a3b8" fontSize="11">{monthLabel.toUpperCase()}</text>
          </svg>)}</div>}
       {error && <p role="alert" className={styles.error}>{error}</p>}

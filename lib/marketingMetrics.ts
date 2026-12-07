@@ -69,6 +69,65 @@ export function trendBounds(values: number[]) {
    return min === max ? { min: min - padding, max: max + padding } : { min, max };
 }
 
+/**
+ * Round axis bounds with evenly spaced ticks that cover the values, e.g. 15,000 / 17,500 / 20,000.
+ * `decimals` is how many decimal places the tick labels need.
+ */
+export function niceTicks(low: number, high: number, target = 4) {
+   if (!(high > low)) {
+      const padding = Math.max(Math.abs(low) * 0.01, 1);
+      low -= padding; high += padding;
+   }
+   const raw = (high - low) / target;
+   const power = 10 ** Math.floor(Math.log10(raw));
+   const step = [1, 2, 2.5, 5, 10].map((factor) => factor * power).find((candidate) => candidate >= raw * (1 - 1e-9))!;
+   const decimals = (String(Number(step.toPrecision(6))).split(".")[1] ?? "").length;
+   const round = (value: number) => Number(value.toFixed(decimals));
+   const min = round(Math.floor(low / step + 1e-9) * step);
+   const max = round(Math.ceil(high / step - 1e-9) * step);
+   const ticks = Array.from({ length: Math.round((max - min) / step) + 1 }, (_, index) => round(min + index * step));
+   return { min, max, step, decimals, ticks };
+}
+
+const dayLabel = (day: string, options: Intl.DateTimeFormatOptions) => new Date(`${day}T12:00:00Z`).toLocaleDateString("en-US", { ...options, timeZone: "UTC" });
+
+/** "Dec 7, 2026", or "Dec 1 – 7, 2026" / "Oct 1 – Dec 7, 2026" / "Dec 1, 2025 – Jan 7, 2026" for a range. */
+export function dateRangeLabel(start: string, end: string) {
+   if (start === end) return dayLabel(start, { month: "short", day: "numeric", year: "numeric" });
+   if (start.slice(0, 4) !== end.slice(0, 4)) return `${dayLabel(start, { month: "short", day: "numeric", year: "numeric" })} – ${dayLabel(end, { month: "short", day: "numeric", year: "numeric" })}`;
+   const to = start.slice(0, 7) === end.slice(0, 7) ? dayLabel(end, { day: "numeric" }) : dayLabel(end, { month: "short", day: "numeric" });
+   return `${dayLabel(start, { month: "short", day: "numeric" })} – ${to}, ${end.slice(0, 4)}`;
+}
+
+/**
+ * Labels for a time axis as day indexes: about ten evenly spaced days ("Dec 7"), always including the last,
+ * or month starts ("Oct") for periods over three months. The year is added where it changes.
+ */
+export function dateTicks(days: string[]) {
+   if (!days.length) return [];
+   const crossesYear = days[0].slice(0, 4) !== days[days.length - 1].slice(0, 4);
+   if (days.length > 92) {
+      const starts = days.flatMap((day, index) => day.endsWith("-01") ? [index] : []);
+      const every = Math.ceil(starts.length / 12);
+      return starts.filter((_, order) => order % every === 0).map((index, order) => ({ index,
+         label: dayLabel(days[index], { month: "short", ...crossesYear && (order === 0 || days[index].slice(5, 7) === "01") ? { year: "numeric" } : {} }) }));
+   }
+   const step = Math.max(1, Math.ceil((days.length - 1) / 9));
+   const indexes = days.flatMap((_, index) => index === days.length - 1 || (index % step === 0 && days.length - 1 - index >= step / 2) ? [index] : []);
+   return indexes.map((index, order) => ({ index,
+      label: dayLabel(days[index], { month: "short", day: "numeric", ...crossesYear && (order === 0 || days[index].slice(0, 4) !== days[indexes[order - 1]].slice(0, 4)) ? { year: "numeric" } : {} }) }));
+}
+
+/** Moves label positions apart so none are closer than `gap`, keeping them between `top` and `bottom`. Returns them in input order. */
+export function spreadLabels(positions: number[], gap: number, top: number, bottom: number) {
+   const order = positions.map((position, index) => ({ position, index })).sort((a, b) => a.position - b.position);
+   order.forEach((item, rank) => { item.position = Math.max(item.position, rank ? order[rank - 1].position + gap : top); });
+   for (let rank = order.length - 1; rank >= 0; rank--) order[rank].position = Math.min(order[rank].position, rank === order.length - 1 ? bottom : order[rank + 1].position - gap);
+   const result: number[] = [];
+   order.forEach((item) => { result[item.index] = item.position; });
+   return result;
+}
+
 // Blank means unrecorded. Only explicit zero means zero subscribers.
 export function parseSubscribers(value: string): number | null {
    const trimmed = value.trim();

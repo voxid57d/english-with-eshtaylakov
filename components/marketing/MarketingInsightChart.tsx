@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, type ReactNode, type ReactElement, type SVGProps } from "react";
-import { trendBounds } from "@/lib/marketingMetrics";
+import { dateTicks, niceTicks, spreadLabels } from "@/lib/marketingMetrics";
 import type { AudienceSeries } from "@/lib/marketingInsights";
 import LineChartInteraction from "./LineChartInteraction";
 import styles from "./marketing.module.css";
@@ -12,6 +12,8 @@ export const labelLines = (value: string, length = 30) => {
    const lines = value.match(new RegExp(`.{1,${length}}`, "g")) || [value];
    return lines.length > 2 ? [lines[0], `${lines[1].slice(0, -1)}…`] : lines;
 };
+/** One line of at most `length` characters, ending in "…" when cut. */
+export const shortName = (value: string, length = 17) => value.length > length ? `${value.slice(0, length - 1).trimEnd()}…` : value;
 
 export function InsightChart({ title, subtitle, toolbar, footer, filename, hasData, emptyMessage, width = 1100, height, children, interaction }: {
    title: string; subtitle: string; toolbar: string; footer: string; filename: string;
@@ -72,44 +74,56 @@ export function InsightChart({ title, subtitle, toolbar, footer, filename, hasDa
    </article>;
 }
 
+/** Most counts to mark with dots; longer periods show only the line and its end point. */
+export const MAX_DOT_DAYS = 45;
+
 export function InsightLines({ title, subtitle, toolbar, footer, filename, emptyMessage, series, days, axisLabel, percent = false }: {
    title: string; subtitle: string; toolbar: string; footer: string; filename: string; emptyMessage: string;
    series: AudienceSeries; days: string[]; axisLabel: string; percent?: boolean;
 }) {
    const values = series.flatMap((centre) => centre.points.flatMap((point) => point.value === null ? [] : [point.value]));
-   const bounds = trendBounds(values);
+   const scale = niceTicks(values.length ? Math.min(...values) : 0, values.length ? Math.max(...values) : 1);
    // Percentage shares cannot leave 0–100, even for a constant series.
-   const min = percent ? Math.max(0, bounds.min) : bounds.min;
-   const max = percent ? Math.min(100, bounds.max) : bounds.max;
-   const x = (index: number) => 190 + index / Math.max(days.length - 1, 1) * 840;
+   const min = percent ? Math.max(0, scale.min) : scale.min;
+   const max = percent ? Math.min(100, scale.max) : scale.max;
+   const left = 190;
+   const right = 840;
+   const x = (index: number) => left + index / Math.max(days.length - 1, 1) * (right - left);
    const y = (value: number) => 425 - (value - min) / (max - min) * 260;
-   const valueLabel = (value: number) => `${number(value)}${percent ? "%" : ""}`;
-   const height = 560 + Math.ceil(series.length / 3) * 60;
-   const acrossMonths = days[0]?.slice(0, 7) !== days.at(-1)?.slice(0, 7);
-   const tickInterval = Math.max(3, Math.ceil(days.length / (acrossMonths ? 8 : 11)));
-   return <InsightChart {...{ title, subtitle, toolbar, footer, filename, emptyMessage, height }} hasData={values.length > 0} interaction={{ series, days, left: 190, unit: axisLabel, percent, signed: !percent }}>
-      {[0, 1, 2, 3, 4].map((tick) => {
-         const value = min + (max - min) * tick / 4;
-         return <g key={tick}><line x1="190" x2="1030" y1={y(value)} y2={y(value)} stroke="#263247" strokeDasharray="4 6" /><text x="174" y={y(value) + 5} textAnchor="end" fill="#94a3b8" fontSize="13">{value.toLocaleString("en-US", { maximumFractionDigits: max - min >= 8 ? 0 : max - min >= 0.8 ? 1 : 3 })}{percent ? "%" : ""}</text></g>;
-      })}
-      {min <= 0 && max >= 0 && <line x1="190" x2="1030" y1={y(0)} y2={y(0)} stroke="#64748b" />}
-      <text x="190" y="137" fill="#94a3b8" fontSize="12">{axisLabel}</text>
-      {days.map((day, index) => (index % tickInterval === 0 || index === days.length - 1) && <text key={day} x={x(index)} y="451" textAnchor="middle" fill="#94a3b8" fontSize="12">{acrossMonths ? day.slice(2) : day.slice(-2)}</text>)}
-      {series.map((centre, centreIndex) => {
+   const valueLabel = (value: number) => percent ? `${number(value)}%` : signed(value);
+   const endLabel = (value: number) => percent ? `${number(Number(value.toFixed(1)))}%` : signed(Math.round(value));
+   const height = 520;
+   const dots = days.length <= MAX_DOT_DAYS;
+   // Each line is named at its last value, nudged apart where lines end close together.
+   const ends = series.flatMap((centre) => {
+      const index = centre.points.findLastIndex((point) => point.value !== null);
+      return index < 0 ? [] : [{ centre, index, value: centre.points[index].value! }];
+   });
+   const labelY = spreadLabels(ends.map((end) => y(end.value) + 4), 17, 160, 432);
+   return <InsightChart {...{ title, subtitle, toolbar, footer: dots ? footer : `${footer} Dots are hidden for periods over ${MAX_DOT_DAYS} days.`, filename, emptyMessage, height }} hasData={values.length > 0} interaction={{ series, days, left, right, unit: axisLabel, percent, signed: !percent }}>
+      {scale.ticks.filter((value) => value >= min && value <= max).map((value) => <g key={value}><line x1={left} x2={right} y1={y(value)} y2={y(value)} stroke="#263247" strokeDasharray="4 6" /><text x={left - 16} y={y(value) + 5} textAnchor="end" fill="#94a3b8" fontSize="13">{value.toLocaleString("en-US", { minimumFractionDigits: scale.decimals, maximumFractionDigits: scale.decimals })}{percent ? "%" : ""}</text></g>)}
+      {min <= 0 && max >= 0 && <line x1={left} x2={right} y1={y(0)} y2={y(0)} stroke="#64748b" />}
+      <text x={left} y="137" fill="#94a3b8" fontSize="12">{axisLabel}</text>
+      {dateTicks(days).map((tick) => <text key={tick.index} x={x(tick.index)} y="451" textAnchor="middle" fill="#94a3b8" fontSize="12">{tick.label}</text>)}
+      {series.map((centre) => {
          let previous = false;
          const path = centre.points.map((point, index) => {
             if (point.value === null) { previous = false; return ""; }
             const part = `${previous ? "L" : "M"}${x(index)},${y(point.value)}`;
             previous = true; return part;
          }).join(" ");
-         const legendX = 60 + centreIndex % 3 * 345;
-         const legendY = 492 + Math.floor(centreIndex / 3) * 60;
          return <g key={centre.id}>
             <path d={path} fill="none" stroke={centre.color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-            {centre.points.map((point, index) => point.value !== null && point.fresh !== false && <circle key={point.date} cx={x(index)} cy={y(point.value)} r="4" fill={centre.color} stroke="#0b1220" strokeWidth="1.5"><title>{`${centre.name} · ${point.date}: ${valueLabel(point.value)}`}</title></circle>)}
-            <circle cx={legendX} cy={legendY - 4} r="5" fill={centre.color} />
-            <text x={legendX + 14} y={legendY} fill="#cbd5e1" fontSize="13"><title>{centre.name}</title>{labelLines(centre.name, 34).map((line, index) => <tspan key={index} x={legendX + 14} dy={index ? 16 : 0}>{line}</tspan>)}</text>
+            {centre.points.map((point, index) => point.value !== null && point.fresh !== false
+               // Without dots, a count with no line to either side would vanish, so it keeps its dot.
+               && (dots || (centre.points[index - 1]?.value == null && centre.points[index + 1]?.value == null)) && <circle key={point.date} cx={x(index)} cy={y(point.value)} r="4" fill={centre.color} stroke="#0b1220" strokeWidth="1.5"><title>{`${centre.name} · ${point.date}: ${valueLabel(point.value)}`}</title></circle>)}
          </g>;
       })}
+      {ends.map((end, order) => <g key={end.centre.id}>
+         <circle cx={x(end.index)} cy={y(end.value)} r="4.5" fill={end.centre.color} stroke="#0b1220" strokeWidth="1.5" />
+         <text x={right + 14} y={labelY[order]} fill={end.centre.color} fontSize="13" fontWeight="600">
+            <title>{`${end.centre.name}: ${valueLabel(end.value)}`}</title>{shortName(end.centre.name)}<tspan fill="#94a3b8" fontWeight="400"> {endLabel(end.value)}</tspan>
+         </text>
+      </g>)}
    </InsightChart>;
 }

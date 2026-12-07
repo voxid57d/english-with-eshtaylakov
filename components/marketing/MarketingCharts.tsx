@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { getSupabaseAccessToken } from "@/lib/getSupabaseAccessToken";
 import { audienceShareSeries, comparisonGrowth, competitorGapSeries, momentumSeries, platformMix, rankingOverTime, totalAudienceSeries, weeklyGains } from "@/lib/marketingInsights";
-import { countOn, dateRangeDays, previousDate, type MarketingCentre, type MarketingClosure, type MarketingEntry, type MarketingPlatform } from "@/lib/marketingMetrics";
+import { countOn, dateRangeDays, dateRangeLabel, previousDate, type MarketingCentre, type MarketingClosure, type MarketingEntry, type MarketingPlatform } from "@/lib/marketingMetrics";
 import GrowthChart from "./GrowthChart";
 import MarketingChart, { type ChartMarker } from "./MarketingChart";
 import MarketingDatePicker from "./MarketingDatePicker";
@@ -90,11 +90,20 @@ export default function MarketingCharts({ centres: allCentres, platforms, entrie
    // The loaded month includes unsaved edits, so it wins over the fetched copy of the same dates.
    const periodEntries = useMemo(() => !needsRange || rangeData.key !== rangeKey ? entries
       : [...rangeData.entries.filter((entry) => entry.entry_date < previousDate(days[0], 7) || entry.entry_date > days[days.length - 1]), ...entries], [needsRange, rangeData, rangeKey, entries, days]);
-   const periodDays = useMemo(() => start <= end && !tooLong ? dateRangeDays(start, end) : [], [start, end, tooLong]);
    const platform = platforms.find((item) => item.id === platformChoice);
    const platformName = platform?.name ?? "All platforms";
    const platformIds = useMemo(() => platform ? [platform.id] : platforms.map((item) => item.id), [platform, platforms]);
    const likeForLike = !platform && closedMode === "likeForLike";
+   /** The latest day one of these centres was counted on these platforms in the period, or the period's end. */
+   const latestCount = useCallback((allowed: ReadonlySet<string>) => {
+      const ids = new Set(centres.map((centre) => centre.id));
+      return periodEntries.reduce((latest, entry) => ids.has(entry.centre_id) && allowed.has(entry.platform_id) && entry.entry_date >= start && entry.entry_date <= end && entry.entry_date > latest ? entry.entry_date : latest, "") || end;
+   }, [centres, periodEntries, start, end]);
+   // The latest count for the chosen platform: the summary and the "latest" charts show this day.
+   const lastDay = useMemo(() => latestCount(new Set(platformIds)), [latestCount, platformIds]);
+   // Charts end at the latest count on any platform rather than running on into empty days.
+   const periodEnd = useMemo(() => latestCount(new Set(platforms.map((item) => item.id))), [latestCount, platforms]);
+   const periodDays = useMemo(() => start <= end && !tooLong ? dateRangeDays(start, periodEnd) : [], [start, end, periodEnd, tooLong]);
    // Totals start a week early so momentum and growth have a starting figure.
    const extended = useMemo(() => periodDays.length && centres.length
       ? totalAudienceSeries(centres, platformIds, periodEntries, dateRangeDays(previousDate(periodDays[0], 7), periodDays[periodDays.length - 1]), closures, likeForLike) : [],
@@ -105,11 +114,6 @@ export default function MarketingCharts({ centres: allCentres, platforms, entrie
       : [{ centre_id: centre.id, platform_id: TOTAL, entry_date: point.date, subscribers: point.value }])), [extended]);
    // One platform uses its own counts (lines break at closures); all platforms use the totals.
    const source = platform ? { entries: periodEntries, platformId: platform.id, closures } : { entries: totals, platformId: TOTAL, closures: noClosures };
-   const lastDay = useMemo(() => {
-      const ids = new Set(centres.map((centre) => centre.id));
-      const allowed = new Set(platformIds);
-      return periodEntries.reduce((latest, entry) => ids.has(entry.centre_id) && allowed.has(entry.platform_id) && entry.entry_date >= start && entry.entry_date <= end && entry.entry_date > latest ? entry.entry_date : latest, "") || end;
-   }, [centres, platformIds, periodEntries, start, end]);
    const growth = useMemo(() => periodDays.length ? comparisonGrowth(centres, source.entries, source.platformId, previousDate(periodDays[0]), lastDay, source.closures) : [],
       [centres, source.entries, source.platformId, source.closures, periodDays, lastDay]);
    const ranking = useMemo(() => rankingOverTime(series), [series]);
@@ -144,7 +148,7 @@ export default function MarketingCharts({ centres: allCentres, platforms, entrie
       const channels = centres.length * platformIds.length - centres.reduce((sum, centre) => sum + platformIds.filter((id) => countOn(periodEntries, centre.id, id, lastDay, closures).closed).length, 0);
       return { standings, biggest, fastest, stale, channels };
    }, [series, periodDays, lastDay, growth, centres, platformIds, periodEntries, closures, platforms]);
-   const periodLabel = preset === "month" ? monthLabel : `${start} → ${end}`;
+   const periodLabel = periodDays.length ? dateRangeLabel(periodDays[0], periodDays[periodDays.length - 1]) : monthLabel;
    const filePeriod = preset === "month" ? month : `${start}-to-${end}`;
    const platformFile = fileName(platformName);
    const [leader, second] = summary.standings;
@@ -220,7 +224,7 @@ export default function MarketingCharts({ centres: allCentres, platforms, entrie
                <label className={styles.field}>Focus centre<select value={focus?.id || ""} onChange={(event) => setFocusChoice(event.target.value)}>{centres.map((centre) => <option key={centre.id} value={centre.id}>{centre.name}</option>)}</select></label>
                <label className={styles.field}>Compare with<select value={competitor?.id || ""} disabled={!competitors.length} onChange={(event) => setCompetitorChoice(event.target.value)}>{!competitors.length && <option value="">Select another centre above</option>}{competitors.map((centre) => <option key={centre.id} value={centre.id}>{centre.name}</option>)}</select></label>
             </div>
-            <InsightLines title="Gap to competitor" subtitle={`${platformName} · ${periodLabel}`} toolbar="COMPETITORS / GAP" filename={`marketing-gap-${platformFile}-${focus?.id || "none"}-${competitor?.id || "none"}-${filePeriod}.jpg`} series={gap} days={periodDays} axisLabel="FOCUS CENTRE MINUS COMPARISON CENTRE (SUBSCRIBERS)"
+            <InsightLines title="Gap to competitor" subtitle={`${focus && competitor ? `${focus.name} minus ${competitor.name} · ` : ""}${platformName} · ${periodLabel}`} toolbar="COMPETITORS / GAP" filename={`marketing-gap-${platformFile}-${focus?.id || "none"}-${competitor?.id || "none"}-${filePeriod}.jpg`} series={gap} days={periodDays} axisLabel="FOCUS CENTRE MINUS COMPARISON CENTRE (SUBSCRIBERS)"
                footer="Above zero = focus centre ahead; below zero = behind. Uses each centre's latest count; dots mark new counts."
                emptyMessage={competitor ? "Record counts for both selected centres to see the audience gap." : "Select at least two learning centres above to compare their audiences."} />
          </>}

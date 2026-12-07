@@ -53,7 +53,7 @@ const Charts = load("components/marketing/MarketingCharts.tsx", chartsModules())
 /** The Charts tab with its state set directly, in order: period choice, platform, closed mode, focus, competitor, loaded range, retry. */
 function chartsWithState(state) {
    let index = 0;
-   const Component = load("components/marketing/MarketingCharts.tsx", chartsModules({ ...React, useEffect: () => {}, useMemo: (fn) => fn(), useState: (initial) => {
+   const Component = load("components/marketing/MarketingCharts.tsx", chartsModules({ ...React, useCallback: (fn) => fn, useEffect: () => {}, useMemo: (fn) => fn(), useState: (initial) => {
       const position = index++;
       return [state[position] === undefined ? initial : state[position], (value) => { state[position] = value; }];
    } })).default;
@@ -174,11 +174,13 @@ test("audience trends bridge internal missing days and keep dots on recorded val
       platformName: "Telegram", days: metrics.dateRangeDays("2026-09-01", "2026-09-05"), date: "2026-09-05", monthLabel: "September 2026", fitTrend: true };
    const html = renderToStaticMarkup(React.createElement(AudienceChart, { ...props, connectGaps: true }));
    const path = html.match(/<path d="([^"]+)"/)[1].trim();
-   assert.match(path, /^M400,425\s+L820,165$/);
+   assert.match(path, /^M352.5,425\s+L677.5,165$/);
    assert.equal((html.match(/<circle[^>]*r="4"/g) || []).length, 2);
    assert.match(html, /Dots mark counts; a count stands until the next one/);
    const disconnected = renderToStaticMarkup(React.createElement(AudienceChart, props));
-   assert.match(disconnected, /<path d="\s*M400,425\s+M820,165\s*"/);
+   assert.match(disconnected, /<path d="\s*M352.5,425\s+M677.5,165\s*"/);
+   // Lines are named where they end, with their latest count.
+   assert.match(html, /x="854"[^>]*>.*?Academy<tspan[^>]*> 100<\/tspan>/);
 });
 
 test("the chart period follows both pickers across years, loads that range, and keeps sheet edits", () => {
@@ -194,7 +196,7 @@ test("the chart period follows both pickers across years, loads that range, and 
    assert.equal(chart.props.days.at(-1), "2026-09-14");
    let html = renderToStaticMarkup(chart);
    assert.match(html, /Audience over time/);
-   assert.match(html, /2026-08-20 → 2026-09-14/);
+   assert.match(html, /Telegram · Aug 20 – Sep 14, 2026/);
    assert.match(html, /Academy · 2026-08-20: 50/);
    assert.match(html, /Academy · 2026-09-14: 125/);
    assert.doesNotMatch(html, /999|STATISTICS/);
@@ -209,8 +211,9 @@ test("the chart period follows both pickers across years, loads that range, and 
    chart = trend(render(props));
    assert.deepEqual([...chart.props.days], ["2025-12-31", "2026-01-01", "2026-01-02"]);
    html = renderToStaticMarkup(chart);
-   assert.match(html, />2025-12-31<\/text>/);
-   assert.match(html, />2026-01-02<\/text>/);
+   assert.match(html, />Dec 31, 2025<\/text>/);
+   assert.match(html, />Jan 1, 2026<\/text>/); // The year shows where it changes.
+   assert.match(html, />Jan 2<\/text>/);
    assert.doesNotMatch(html, /NaN|Infinity/);
    state[0] = { month: "2026-09", preset: "custom", start: "2026-09-14", end: "2026-09-14" };
    chart = trend(render(props));
@@ -336,7 +339,7 @@ test("daily change compares with each centre's previous count and names the day 
       days: monthDays("2026-09"), date: "2026-09-01", monthLabel: "September 2026" };
    const html = renderToStaticMarkup(React.createElement(Chart, props));
    assert.match(html, /Daily audience change/);
-   assert.match(html, /2026-09-01 · since each centre&#x27;s previous count/);
+   assert.match(html, /Telegram · Sep 1, 2026 · since each centre&#x27;s previous count/);
    assert.match(html, />\+25<\/text>/);
    assert.match(html, />-10<\/text>/);
    assert.match(html, />0<\/text>/);
@@ -385,7 +388,7 @@ test("total audience chart includes all-platform totals and coverage in its expo
       days: monthDays("2026-09"), date: "2026-09-14", monthLabel: "September 2026",
    }));
    assert.match(html, /Total daily audience/);
-   assert.match(html, /All platforms · 2026-09-14/);
+   assert.match(html, /All platforms · Sep 14, 2026/);
    assert.match(html, /IELTS ZONE: 300/);
    assert.match(html, /YouTube not counted yet · Partial total/);
    assert.match(html, /audiences may overlap/);
@@ -625,15 +628,42 @@ test("marketing reads include the prior seven days and paginate all observations
    }
 });
 
+test("axes use round ticks, short dates and line labels that never overlap", () => {
+   assert.deepEqual({ ...metrics.niceTicks(10_496, 22_990), ticks: [...metrics.niceTicks(10_496, 22_990).ticks] }, { min: 10_000, max: 25_000, step: 5_000, decimals: 0, ticks: [10_000, 15_000, 20_000, 25_000] });
+   assert.deepEqual([...metrics.niceTicks(15_604, 15_669).ticks], [15_600, 15_620, 15_640, 15_660, 15_680]);
+   assert.deepEqual([...metrics.niceTicks(0.12, 0.31).ticks], [0.1, 0.15, 0.2, 0.25, 0.3, 0.35]);
+   assert.equal(metrics.niceTicks(0.12, 0.31).decimals, 2);
+   assert.deepEqual([...metrics.niceTicks(5, 5).ticks], [4, 4.5, 5, 5.5, 6]);
+   assert.equal(metrics.dateRangeLabel("2026-12-01", "2026-12-07"), "Dec 1 – 7, 2026");
+   assert.equal(metrics.dateRangeLabel("2026-10-01", "2026-12-07"), "Oct 1 – Dec 7, 2026");
+   assert.equal(metrics.dateRangeLabel("2025-12-08", "2026-12-07"), "Dec 8, 2025 – Dec 7, 2026");
+   assert.equal(metrics.dateRangeLabel("2026-12-07", "2026-12-07"), "Dec 7, 2026");
+   assert.deepEqual([...metrics.dateTicks(metrics.dateRangeDays("2026-12-01", "2026-12-31")).map((tick) => tick.label)], ["Dec 1", "Dec 5", "Dec 9", "Dec 13", "Dec 17", "Dec 21", "Dec 25", "Dec 29", "Dec 31"]);
+   assert.deepEqual([...metrics.spreadLabels([200, 205, 300, 420, 421], 16, 165, 425)], [200, 216, 300, 409, 425]);
+});
+
 test("multi-month insight charts use full date ticks and keep long ranges readable", () => {
    const days = metrics.dateRangeDays("2026-08-01", "2026-10-04");
    const html = renderToStaticMarkup(React.createElement(insightCharts.InsightLines, {
       title: "Trend", subtitle: "August to October", toolbar: "Test", footer: "Test", filename: "test.jpg", emptyMessage: "No data",
       days, series: metrics.platformSeries([{ id: centre_id, name: "Centre", color: "#10b981" }], [change(100, days[0]), change(150, days.at(-1))], platform_id, days), axisLabel: "Subscribers",
    }));
-   assert.match(html, />26-08-01<\/text>/);
-   assert.match(html, />26-10-04<\/text>/);
+   assert.match(html, />Aug 1<\/text>/);
+   assert.match(html, />Oct 4<\/text>/);
    assert.ok((html.match(/y="451"/g) || []).length <= 10);
+   // Over 45 days only isolated counts keep their dots; each line is named at its end.
+   assert.equal((html.match(/<circle[^>]*r="4"/g) || []).length, 2);
+   assert.match(html, /Dots are hidden for periods over 45 days/);
+   assert.match(html, />Centre<tspan[^>]*> \+150<\/tspan>/);
+   const year = metrics.dateRangeDays("2025-11-01", "2026-10-31");
+   const long = renderToStaticMarkup(React.createElement(insightCharts.InsightLines, {
+      title: "Trend", subtitle: "A year", toolbar: "Test", footer: "Test", filename: "test.jpg", emptyMessage: "No data", axisLabel: "Subscribers",
+      days: year, series: metrics.platformSeries([{ id: centre_id, name: "Centre", color: "#10b981" }], year.map((day, index) => change(10_000 + index * 37, day)), platform_id, year),
+   }));
+   // Month starts label a long axis, with the year where it changes; ticks are round numbers.
+   assert.deepEqual([...long.matchAll(/y="451"[^>]*>([^<]+)</g)].map((match) => match[1]), ["Nov 2025", "Dec", "Jan 2026", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct"]);
+   assert.deepEqual([...long.matchAll(/text-anchor="end"[^>]*>([^<]+)</g)].map((match) => match[1]), ["10,000", "15,000", "20,000", "25,000"]);
+   assert.equal((long.match(/<circle[^>]*r="4"/g) || []).length, 0);
    assert.doesNotMatch(html, /NaN|Infinity/);
 });
 
@@ -815,8 +845,10 @@ test("the Charts tab defaults to this month and all platforms, with one control 
    assert.match(html, /Counts older than 3 days<\/span><strong>2<em> \/ 4<\/em>/);
    assert.match(html, /Visible centre · Instagram \(Sep 4\), Second centre · Instagram \(never\)/);
    assert.match(html, /Total daily audience/);
-   assert.match(html, /Audience over time/);
-   assert.doesNotMatch(html, /NaN|Infinity|Loading this period/);
+   // Nobody was counted after Sep 10, so the charts end there instead of running on to Sep 30.
+   assert.match(html, /aria-label="Audience over time, All platforms · Sep 1 – 10, 2026"/);
+   assert.match(html, /aria-label="Growth momentum, All platforms · Sep 1 – 10, 2026"/);
+   assert.doesNotMatch(html, /NaN|Infinity|Loading this period|Sep 30/);
 });
 
 // ── Closed channels ─────────────────────────────────────────────────────────────
