@@ -44,8 +44,9 @@ const Insights = load("components/marketing/MarketingInsights.tsx", {
    "./MarketingInsightChart": insightCharts, "./MarketingDatePicker": { default: DatePicker }, "./MarketingChart": { default: AudienceChart }, "./marketing.module.css": { default: {} },
 }).default;
 const WeeklyChart = load("components/marketing/WeeklyGainsChart.tsx", { react: React, "react/jsx-runtime": jsxRuntime, "./MarketingInsightChart": insightCharts });
+const RankChart = load("components/marketing/RankingChart.tsx", { react: React, "react/jsx-runtime": jsxRuntime, "./MarketingInsightChart": insightCharts });
 const TotalPeriod = load("components/marketing/TotalAudiencePeriod.tsx", {
-   "./WeeklyGainsChart": WeeklyChart,
+   "./WeeklyGainsChart": WeeklyChart, "./RankingChart": RankChart,
    react: React, "react/jsx-runtime": jsxRuntime, "@/components/ui/CalendarInput": { default: SharedPicker }, "@/lib/marketingInsights": insights,
    "@/lib/marketingMetrics": metrics, "@/lib/getSupabaseAccessToken": { getSupabaseAccessToken: async () => "test-token" },
    "./MarketingChart": { default: AudienceChart }, "./marketing.module.css": { default: {} },
@@ -550,7 +551,7 @@ test("centre checkboxes exclude centres from every chart and export while allowi
    const html = renderToStaticMarkup(React.createElement(Charts, { ...props, excluded: new Set(["hidden"]) }));
    assert.equal((html.match(/type="checkbox"/g) || []).length, 2);
    const charts = [...html.matchAll(/<svg[^>]*role="img"[\s\S]*?<\/svg>/g)].map((match) => match[0]);
-   assert.equal(charts.length, 12); // Existing five, total audience over a period, its growth and weekly gains, range audience, growth rate, heatmap, and audience share.
+   assert.equal(charts.length, 13); // Existing five, total audience over a period, its growth, ranking and weekly gains, range audience, growth rate, heatmap, and audience share.
    for (const chart of charts) {
       assert.match(chart, /Visible centre/);
       assert.doesNotMatch(chart, /Hidden centre|99,999|199,999/);
@@ -1029,4 +1030,54 @@ test("weekly new subscribers draws a bar per centre per week, fades partial week
    assert.equal(WeeklyChart.weekLabel("2026-11-30", "2026-12-06"), "Nov 30–Dec 6");
    const empty = renderToStaticMarkup(React.createElement(WeeklyChart.default, { gains: { weeks: [], series: [] }, platformName: "Telegram", periodLabel: "September 2026", filename: "weekly.jpg" }));
    assert.match(empty, /at least two different weeks/);
+});
+
+test("ranking orders centres by audience, shares ties, steps weekly for long periods, and lists overtakes", () => {
+   const point = (date, value) => ({ date, value, platforms: value === null ? 0 : 1 });
+   const days = metrics.dateRangeDays("2026-09-01", "2026-09-05");
+   const totals = [
+      { id: "a", name: "A", color: "#10b981", points: [100, 100, 100, 100, null].map((value, index) => point(days[index], value)) },
+      { id: "b", name: "B", color: "#6366f1", points: [90, 100, 120, 130, null].map((value, index) => point(days[index], value)) },
+      { id: "c", name: "C", color: "#f59e0b", points: [null, 50, 50, 140, null].map((value, index) => point(days[index], value)) },
+   ];
+   const ranking = insights.rankingOverTime(totals);
+   assert.equal(ranking.dates.join(), "2026-09-01,2026-09-02,2026-09-03,2026-09-04"); // The empty last day is dropped.
+   assert.equal(ranking.series[0].ranks.join(), "1,1,2,3");
+   assert.equal(ranking.series[1].ranks.join(), "2,1,1,2");
+   assert.equal(ranking.series[2].ranks.map((rank) => rank ?? "").join(), ",3,3,1");
+   assert.equal(ranking.overtakes.map((item) => `${item.date} ${item.centre.name}>${item.passed.name}`).join("; "), "2026-09-04 C>A; 2026-09-04 C>B; 2026-09-03 B>A");
+   // Long periods rank each Sunday and the last day.
+   const long = metrics.dateRangeDays("2026-09-01", "2026-10-31");
+   const weekly = insights.rankingOverTime([{ id: "a", name: "A", color: "#10b981", points: long.map((date) => point(date, 1)) }]);
+   assert.equal(weekly.dates[0], "2026-09-06");
+   assert.equal(weekly.dates.at(-1), "2026-10-31");
+   assert.ok(weekly.dates.slice(0, -1).every((date) => new Date(`${date}T12:00:00Z`).getUTCDay() === 0));
+   // A centre not counted yet on the latest day keeps its last total instead of dropping out of the ranking.
+   const late = insights.rankingOverTime([
+      { id: "a", name: "A", color: "#10b981", points: [500, null, null].map((value, index) => point(days[index], value)) },
+      { id: "b", name: "B", color: "#6366f1", points: [400, 420, null].map((value, index) => point(days[index], value)) },
+   ]);
+   assert.equal(late.dates.length, 2);
+   assert.equal(late.series[0].ranks.join(), "1,1");
+   assert.equal(late.series[0].carried.join(), "false,true");
+   assert.equal(late.overtakes.length, 0);
+});
+
+test("ranking chart draws positions, labels final places, and lists the latest overtakes", () => {
+   const point = (date, value) => ({ date, value, platforms: 1 });
+   const days = metrics.dateRangeDays("2026-09-01", "2026-09-03");
+   const ranking = insights.rankingOverTime([
+      { id: "a", name: "Chilonzor", color: "#10b981", points: [300, 300, 300].map((value, index) => point(days[index], value)) },
+      { id: "b", name: "Yunusobod", color: "#6366f1", points: [200, 310, 320].map((value, index) => point(days[index], value)) },
+   ]);
+   const html = renderToStaticMarkup(React.createElement(RankChart.default, { ranking, platformName: "All platforms", periodLabel: "September 2026", filename: "ranking.jpg" }));
+   assert.match(html, />#1</);
+   assert.match(html, />#2</);
+   assert.match(html, /Yunusobod · Sep 2: #1 · 310 subscribers/);
+   assert.match(html, /Sep 2 · <\/tspan><tspan fill="#6366f1" font-weight="600">Yunusobod<\/tspan> overtook <tspan fill="#10b981" font-weight="600">Chilonzor/);
+   assert.match(html, /OVERTAKES IN THIS PERIOD/);
+   assert.match(html, /audience size each day/);
+   assert.doesNotMatch(html, /NaN|Infinity/);
+   const calm = renderToStaticMarkup(React.createElement(RankChart.default, { ranking: insights.rankingOverTime([{ id: "a", name: "Chilonzor", color: "#10b981", points: days.map((date) => point(date, 5)) }]), platformName: "Telegram", periodLabel: "September 2026", filename: "ranking.jpg" }));
+   assert.match(calm, /No centre overtook another/);
 });

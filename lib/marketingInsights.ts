@@ -125,3 +125,58 @@ export function weeklyGains(centres: MarketingCentre[], platformIds: string[], e
    while (keep > 0 && series.every((centre) => centre.values[keep - 1] === null)) keep--;
    return { weeks: weeks.slice(0, keep), series: series.map((centre) => ({ ...centre, values: centre.values.slice(0, keep), platforms: centre.platforms.slice(0, keep) })) };
 }
+
+export type Ranking = {
+   dates: string[];
+   series: (MarketingCentre & { ranks: (number | null)[]; values: (number | null)[]; carried: boolean[] })[];
+   /** Each time one centre moved above another, latest first. */
+   overtakes: { date: string; centre: MarketingCentre; passed: MarketingCentre }[];
+};
+
+/**
+ * Each centre's position (1 = biggest audience) over time, from daily totals.
+ * Periods up to `dailyLimit` days rank every day; longer ones rank at the end of each week (Sunday, or the period's last day).
+ * Equal audiences share a position. Centres without a total yet aren't ranked.
+ * A centre not counted on the latest days keeps its last total up to the latest day any centre was counted (`carried`),
+ * so whoever was counted first that day doesn't jump ahead.
+ */
+export function rankingOverTime(source: TotalAudienceSeries, dailyLimit = 45): Ranking {
+   const lastCounted = Math.max(-1, ...source.map((centre) => centre.points.findLastIndex((point) => point.value !== null)));
+   const totals = source.map((centre) => {
+      let previous: number | null = null;
+      return { ...centre, points: centre.points.map((point, index) => {
+         if (point.value !== null) { previous = point.value; return { ...point, carried: false }; }
+         return index <= lastCounted && previous !== null ? { ...point, value: previous, carried: true } : { ...point, carried: false };
+      }) };
+   });
+   const days = totals[0]?.points.map((point) => point.date) ?? [];
+   const daily = days.length <= dailyLimit;
+   const indexes = days.flatMap((date, index) => daily || index === days.length - 1 || new Date(`${date}T12:00:00Z`).getUTCDay() === 0 ? [index] : []);
+   const series = totals.map((centre) => ({ id: centre.id, name: centre.name, color: centre.color, ranks: [] as (number | null)[], values: indexes.map((index) => centre.points[index].value), carried: indexes.map((index) => centre.points[index].carried) }));
+   indexes.forEach((_, position) => {
+      for (const centre of series) {
+         const value = centre.values[position];
+         centre.ranks.push(value === null ? null : 1 + series.filter((other) => (other.values[position] ?? -Infinity) > value).length);
+      }
+   });
+   // Trailing dates where no centre has a total (the future) are dropped.
+   let keep = indexes.length;
+   while (keep > 0 && series.every((centre) => centre.ranks[keep - 1] === null)) keep--;
+   const trimmed = series.map((centre) => ({ ...centre, ranks: centre.ranks.slice(0, keep), values: centre.values.slice(0, keep), carried: centre.carried.slice(0, keep) }));
+   const dates = indexes.slice(0, keep).map((index) => days[index]);
+   const overtakes: Ranking["overtakes"] = [];
+   const plain = (centre: MarketingCentre) => ({ id: centre.id, name: centre.name, color: centre.color });
+   // Compare each pair with the last date they weren't level, so passing through a tie still counts.
+   for (const centre of trimmed) for (const other of trimmed) {
+      if (centre === other) continue;
+      let behind: boolean | null = null;
+      dates.forEach((date, position) => {
+         const [own, theirs] = [centre.ranks[position], other.ranks[position]];
+         if (own === null || theirs === null || own === theirs) return;
+         if (behind && own < theirs) overtakes.push({ date, centre: plain(centre), passed: plain(other) });
+         behind = own > theirs;
+      });
+   }
+   overtakes.sort((a, b) => b.date.localeCompare(a.date) || a.centre.name.localeCompare(b.centre.name) || a.passed.name.localeCompare(b.passed.name));
+   return { dates, series: trimmed, overtakes };
+}
